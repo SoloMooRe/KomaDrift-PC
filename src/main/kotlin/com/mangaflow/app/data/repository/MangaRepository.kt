@@ -159,6 +159,8 @@ class MangaRepository(
 
     fun getCachedManga(uniqueKey: String): MangaItem? = mangaMemoryCache[uniqueKey]
 
+    fun getCachedDetails(uniqueKey: String): MangaDetails? = detailsMemoryCache[uniqueKey]
+
     fun getCachedChapters(mangaKey: String): List<ChapterItem> = chaptersMemoryCache[mangaKey].orEmpty()
 
     fun observeLibrary(): Flow<List<LibraryMangaEntity>> = libraryDao.observeLibrary()

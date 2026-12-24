@@ -370,7 +370,9 @@ class GroupLeSource(
         val description = doc.selectFirst(".manga-description, [itemprop=description], .subject-description")
             ?.text()?.trim().orEmpty()
         val author = doc.select(".elem_author a, .elem_screenwriter a").eachText().joinToString(", ")
-        val genres = doc.select(".elem_genre a, .elem_tag a").eachText().distinct().take(12)
+        val categories = doc.select(".elem_category a").eachText()
+        val titleType = categories.firstOrNull().orEmpty()
+        val genres = (categories + doc.select(".elem_genre a, .elem_tag a").eachText()).distinct().take(14)
         val cover = doc.selectFirst(".picture-fotorama img, .subject-cover img, meta[property=og:image]")
             ?.let { it.attr("data-full").ifBlank { it.attr("src") }.ifBlank { it.attr("content") } }
             .orEmpty().ifBlank { manga.coverUrl }
@@ -408,6 +410,7 @@ class GroupLeSource(
             manga = manga.copy(coverUrl = cover, contentType = info.contentType, extraRef = resolvedUrl),
             description = description.ifBlank { "Описание отсутствует." },
             author = author,
+            titleType = titleType,
             genres = genres,
             chapters = chapters
         )

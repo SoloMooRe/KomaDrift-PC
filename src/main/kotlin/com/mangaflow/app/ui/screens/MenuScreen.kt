@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -84,6 +85,7 @@ fun MenuScreen(
     val enabledSources by repository.preferences.enabledSources.collectAsState()
     val selectedLanguage by repository.preferences.selectedLanguage.collectAsState()
     val readerMode by repository.preferences.readerMode.collectAsState()
+    val autoSwitchMangaManhwa by repository.preferences.autoSwitchMangaManhwa.collectAsState()
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     val darkTheme by repository.preferences.darkTheme.collectAsState()
     val disableAutoTracking by repository.preferences.disableAutoTracking.collectAsState()
@@ -184,6 +186,29 @@ fun MenuScreen(
                                         )
                                     }
                                 }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("Автопереключение манга / манхва", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "На манге — горизонтальное чтение, на манхве и вебтунах — вертикальное",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = autoSwitchMangaManhwa,
+                                    onCheckedChange = { repository.preferences.setAutoSwitchMangaManhwa(it) }
+                                )
                             }
 
                             Row(

@@ -14,12 +14,12 @@ val githubRepo: String = (
 
 val releaseVersionName: String = (
     System.getenv("RELEASE_VERSION_NAME")?.takeIf { it.isNotBlank() }
-        ?: "1.6.0"
+        ?: "1.7.0"
     ).removePrefix("v").removePrefix("V")
 
 val releaseVersionCode: Int = (
     System.getenv("RELEASE_VERSION_CODE")?.toIntOrNull()
-        ?: 8
+        ?: 9
     )
 
 // MSI/jpackage requires strictly numeric MAJOR.MINOR.PATCH with MAJOR >= 1

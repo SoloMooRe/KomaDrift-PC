@@ -199,10 +199,11 @@ class SocialLibSource(
 
     override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
         val slugUrl = manga.extraRef.ifBlank { manga.id }
-        val detailsUrl = "$apiBase/manga/$slugUrl?fields[]=summary&fields[]=genres&fields[]=authors&fields[]=status_id"
+        val detailsUrl = "$apiBase/manga/$slugUrl?fields[]=summary&fields[]=genres&fields[]=authors&fields[]=status_id&fields[]=type"
         var description = ""
         var author = ""
         var status = manga.status
+        var titleType = ""
         val genres = mutableListOf<String>()
         var updatedCover = manga.coverUrl
 
@@ -211,6 +212,10 @@ class SocialLibSource(
             val data = JsonParser.parseString(rawDetails).asJsonObject.obj("data")
             if (data != null) {
                 description = extractRichText(data.get("summary")).joinToString("\n\n")
+                data.obj("type")?.str("label")?.takeIf { it.isNotBlank() }?.let {
+                    titleType = it
+                    genres.add(it)
+                }
                 data.getAsJsonArray("genres")?.forEach { g ->
                     g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
                 }
@@ -299,7 +304,8 @@ class SocialLibSource(
             description = description.ifBlank { "Описание отсутствует." },
             author = author,
             status = status,
-            genres = genres,
+            titleType = titleType,
+            genres = genres.distinct(),
             chapters = chapters.reversed()
         )
     }

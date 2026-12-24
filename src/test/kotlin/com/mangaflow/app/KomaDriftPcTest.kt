@@ -24,6 +24,7 @@ import com.mangaflow.app.ui.components.WindowSnapZone
 import com.mangaflow.app.ui.components.applyMagneticEdgeSnap
 import com.mangaflow.app.ui.components.computeSnapBounds
 import com.mangaflow.app.ui.components.detectWindowSnapZone
+import com.mangaflow.app.ui.screens.computeAutoScrollVelocity
 import java.awt.Rectangle
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -381,5 +382,43 @@ class KomaDriftPcTest {
         )
         assertFalse(filter.isEmpty)
         assertEquals(4, filter.activeCount)
+    }
+
+    @Test
+    fun readerAutoSwitchDetectsMangaVsManhwaAndAutoScrollVelocityCurve() {
+        assertEquals(
+            ReaderMode.HORIZONTAL,
+            ReaderMode.detectForTitle(titleType = "Манга", genres = listOf("Сёнэн", "Экшен"))
+        )
+        assertEquals(
+            ReaderMode.VERTICAL,
+            ReaderMode.detectForTitle(titleType = "Манхва", genres = listOf("Фэнтези"))
+        )
+        assertEquals(
+            ReaderMode.VERTICAL,
+            ReaderMode.detectForTitle(titleType = "Маньхуа", genres = emptyList())
+        )
+        assertEquals(
+            ReaderMode.VERTICAL,
+            ReaderMode.detectForTitle(titleType = "", genres = listOf("Вебтун", "Комедия"))
+        )
+        assertEquals(
+            ReaderMode.VERTICAL,
+            ReaderMode.detectForTitle(titleType = "", genres = emptyList(), altTitle = "나 혼자만 레벨업")
+        )
+        assertEquals(
+            ReaderMode.HORIZONTAL,
+            ReaderMode.detectForTitle(titleType = "", genres = emptyList(), altTitle = "チェンソーマン")
+        )
+
+        // Middle-click autoscroll velocity dead zone and direction
+        assertEquals(0f, computeAutoScrollVelocity(0f), 0.001f)
+        assertEquals(0f, computeAutoScrollVelocity(12f), 0.001f)
+        assertEquals(0f, computeAutoScrollVelocity(-15f), 0.001f)
+        assertTrue(computeAutoScrollVelocity(60f) > 50f)
+        assertTrue(computeAutoScrollVelocity(-60f) < -50f)
+        assertTrue(computeAutoScrollVelocity(200f) > computeAutoScrollVelocity(60f))
+        assertEquals(2600f, computeAutoScrollVelocity(5000f), 0.001f)
+        assertEquals(-2600f, computeAutoScrollVelocity(-5000f), 0.001f)
     }
 }

@@ -196,6 +196,7 @@ class MangaDexSource(
         var description = ""
         var author = ""
         var status = manga.status
+        var titleType = ""
         val genres = mutableListOf<String>()
         try {
             val raw = client.getString("$apiBase/manga/${manga.id}?includes[]=author&includes[]=cover_art", headers)
@@ -204,6 +205,13 @@ class MangaDexSource(
             if (attrs != null) {
                 description = pickLocalized(attrs.obj("description"), preferRu)
                 status = attrs.str("status").ifBlank { status }
+                titleType = when (attrs.str("originalLanguage").lowercase()) {
+                    "ko" -> "Манхва"
+                    "zh", "zh-hk" -> "Маньхуа"
+                    "ja" -> "Манга"
+                    else -> ""
+                }
+                if (titleType.isNotBlank()) genres.add(titleType)
                 attrs.getAsJsonArray("tags")?.forEach { t ->
                     val nameObj = t.asJsonObject.obj("attributes")?.obj("name")
                     val tagName = pickLocalized(nameObj, preferRu)
@@ -265,7 +273,8 @@ class MangaDexSource(
             description = description.ifBlank { "Описание отсутствует." },
             author = author,
             status = status,
-            genres = genres.take(10),
+            titleType = titleType,
+            genres = genres.distinct().take(12),
             chapters = chapters
         )
     }

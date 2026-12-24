@@ -225,17 +225,29 @@ class SenkuroSource(
             else -> manga.status
         }
 
-        val genres = detailObj?.getAsJsonArray("labels")
-            ?.mapNotNull { el ->
-                if (!el.isJsonObject) return@mapNotNull null
-                val lTitles = el.asJsonObject.getAsJsonArray("titles")
-                findLocalizedText(lTitles, "RU")
-                    .ifBlank { findLocalizedText(lTitles, "EN") }
-                    .ifBlank { el.asJsonObject.str("slug") }
-                    .takeIf { it.isNotBlank() }
-            }
-            ?.distinct()
-            .orEmpty()
+        val titleType = when (detailObj?.str("type")?.uppercase()) {
+            "MANHWA" -> "Манхва"
+            "MANHUA" -> "Маньхуа"
+            "MANGA" -> "Манга"
+            "COMICS" -> "Комикс"
+            "OEL_MANGA" -> "OEL-манга"
+            "RU_MANGA" -> "Руманга"
+            else -> ""
+        }
+
+        val genres = buildList {
+            if (titleType.isNotBlank()) add(titleType)
+            detailObj?.getAsJsonArray("labels")
+                ?.mapNotNull { el ->
+                    if (!el.isJsonObject) return@mapNotNull null
+                    val lTitles = el.asJsonObject.getAsJsonArray("titles")
+                    findLocalizedText(lTitles, "RU")
+                        .ifBlank { findLocalizedText(lTitles, "EN") }
+                        .ifBlank { el.asJsonObject.str("slug") }
+                        .takeIf { it.isNotBlank() }
+                }
+                ?.let { addAll(it) }
+        }.distinct()
 
         val chaptersData = executeGraphQL(
             operationName = "fetchTachiyomiChapters",
@@ -286,6 +298,7 @@ class SenkuroSource(
             description = description,
             author = author,
             status = status,
+            titleType = titleType,
             genres = genres,
             chapters = chapters
         )

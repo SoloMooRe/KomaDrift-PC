@@ -79,6 +79,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +93,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -115,6 +117,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -145,7 +148,22 @@ import com.mangaflow.app.ui.components.SmallBadge
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
+
+/**
+ * Browser-style middle-click autoscroll velocity curve (px/sec) from vertical cursor distance.
+ * Dead zone within +/-16 px pauses scrolling cleanly.
+ */
+internal fun computeAutoScrollVelocity(deltaY: Float): Float {
+    val dist = abs(deltaY)
+    val deadZone = 16f
+    if (dist < deadZone) return 0f
+    val effective = dist - deadZone
+    val speed = (effective * 2.2f + effective * effective * 0.022f).coerceAtMost(2600f)
+    return sign(deltaY) * speed
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -159,6 +177,7 @@ fun ReaderScreen(
     onBack: () -> Unit
 ) {
     val readerMode by repository.preferences.readerMode.collectAsState()
+    val autoSwitchMangaManhwa by repository.preferences.autoSwitchMangaManhwa.collectAsState()
     val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val readerPageWidthPercent by repository.preferences.readerPageWidthPercent.collectAsState()
@@ -197,6 +216,19 @@ fun ReaderScreen(
     var activeListState by remember { mutableStateOf<LazyListState?>(null) }
     var activePagerState by remember { mutableStateOf<PagerState?>(null) }
 
+    // Title metadata for Manga/Manhwa auto-switch + optional per-session manual override
+    val cachedDetailsInit = remember(mangaKey) { repository.getCachedDetails(mangaKey) }
+    var loadedTitleType by remember(mangaKey) { mutableStateOf(cachedDetailsInit?.titleType.orEmpty()) }
+    var loadedGenres by remember(mangaKey) {
+        mutableStateOf(cachedDetailsInit?.genres.orEmpty())
+    }
+    var manualModeOverride by remember(mangaKey) { mutableStateOf<ReaderMode?>(null) }
+
+    // Browser-style middle-click autoscroll state (vertical mode)
+    var autoScrollActive by remember { mutableStateOf(false) }
+    var autoScrollAnchor by remember { mutableStateOf(Offset.Zero) }
+    var autoScrollPointer by remember { mutableStateOf(Offset.Zero) }
+
     val mangaTitle = libraryEntity?.title
         ?: repository.getCachedManga(mangaKey)?.title
         ?: "Читалка"
@@ -234,6 +266,7 @@ fun ReaderScreen(
             content = null
             activeListState = null
             activePagerState = null
+            autoScrollActive = false
             currentPageIndex = 0
             initialPageForContent = 0
         }
@@ -246,6 +279,8 @@ fun ReaderScreen(
                 val lang = repository.preferences.selectedLanguage.value
                 val d = repository.getMangaDetails(mangaKey, lang)
                 rawChapters = d.chapters
+                if (d.titleType.isNotBlank()) loadedTitleType = d.titleType
+                if (d.genres.isNotEmpty()) loadedGenres = d.genres
             }
             val target = rawChapters.firstOrNull { it.id == currentChapterId }
                 ?: throw IllegalStateException("Глава не найдена")
@@ -340,7 +375,58 @@ fun ReaderScreen(
     }
 
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
-    val isVerticalMode = isNovel || readerMode == ReaderMode.VERTICAL
+    val effectiveGenres = remember(loadedGenres, libraryEntity) {
+        if (loadedGenres.isNotEmpty()) loadedGenres
+        else libraryEntity?.genresCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
+    }
+    val effectiveAltTitle = libraryEntity?.altTitle?.takeIf { it.isNotBlank() }
+        ?: repository.getCachedManga(mangaKey)?.altTitle.orEmpty()
+    val effectiveReaderMode = remember(
+        manualModeOverride,
+        autoSwitchMangaManhwa,
+        isNovel,
+        loadedTitleType,
+        effectiveGenres,
+        effectiveAltTitle,
+        readerMode
+    ) {
+        when {
+            manualModeOverride != null -> manualModeOverride!!
+            autoSwitchMangaManhwa && !isNovel -> ReaderMode.detectForTitle(
+                titleType = loadedTitleType,
+                genres = effectiveGenres,
+                altTitle = effectiveAltTitle,
+                fallback = readerMode
+            )
+            else -> readerMode
+        }
+    }
+    val isVerticalMode = isNovel || effectiveReaderMode == ReaderMode.VERTICAL
+
+    LaunchedEffect(isVerticalMode, showChaptersSheet, showSettingsSheet, isLoading) {
+        if (!isVerticalMode || showChaptersSheet || showSettingsSheet || isLoading) {
+            autoScrollActive = false
+        }
+    }
+
+    // Frame-synced smooth browser-like autoscroll loop (60–144 FPS via dispatchRawDelta)
+    LaunchedEffect(autoScrollActive, activeListState) {
+        val ls = activeListState
+        if (!autoScrollActive || ls == null) return@LaunchedEffect
+        var lastNanos = 0L
+        while (autoScrollActive) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val velocity = computeAutoScrollVelocity(autoScrollPointer.y - autoScrollAnchor.y)
+                    if (velocity != 0f) {
+                        ls.dispatchRawDelta(velocity * dtSec)
+                    }
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
 
     fun setZoom(next: Float) {
         val clamped = next.coerceIn(0.50f, 3.00f)
@@ -382,6 +468,7 @@ fun ReaderScreen(
                 when (event.key) {
                     Key.Escape -> {
                         when {
+                            autoScrollActive -> autoScrollActive = false
                             showChaptersSheet -> showChaptersSheet = false
                             showSettingsSheet -> showSettingsSheet = false
                             isFullscreen -> onExitFullscreen()
@@ -474,10 +561,38 @@ fun ReaderScreen(
                     else -> false
                 }
             }
+            // Browser-style middle-click autoscroll (press wheel to toggle, click/wheel/Esc to stop)
+            .onPointerEvent(PointerEventType.Press, pass = PointerEventPass.Initial) { pointerEvent ->
+                val canAutoScroll = isVerticalMode && !isLoading && errorMsg == null && !showChaptersSheet && !showSettingsSheet
+                if (canAutoScroll && pointerEvent.button == PointerButton.Tertiary) {
+                    val pos = pointerEvent.changes.firstOrNull()?.position ?: Offset.Zero
+                    pointerEvent.changes.forEach { it.consume() }
+                    if (autoScrollActive) {
+                        autoScrollActive = false
+                    } else {
+                        autoScrollAnchor = pos
+                        autoScrollPointer = pos
+                        autoScrollActive = true
+                    }
+                } else if (autoScrollActive) {
+                    pointerEvent.changes.forEach { it.consume() }
+                    autoScrollActive = false
+                }
+            }
+            .onPointerEvent(PointerEventType.Move, pass = PointerEventPass.Initial) { pointerEvent ->
+                if (autoScrollActive) {
+                    pointerEvent.changes.firstOrNull()?.position?.let { pos ->
+                        autoScrollPointer = pos
+                    }
+                }
+            }
             // Intercept Ctrl + Mouse Wheel in PointerEventPass.Initial and consume BEFORE
             // LazyColumn / HorizontalPager ever receives the scroll delta!
             .onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { pointerEvent ->
                 val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                if (autoScrollActive && !pointerEvent.keyboardModifiers.isCtrlPressed) {
+                    autoScrollActive = false
+                }
                 if (pointerEvent.keyboardModifiers.isCtrlPressed) {
                     pointerEvent.changes.forEach { it.consume() }
                     if (deltaY != 0f) {
@@ -612,7 +727,7 @@ fun ReaderScreen(
             content is ChapterContent.Pages -> {
                 val pages = (content as ChapterContent.Pages).pages
                 val loadedChapter = currentChapter
-                key(currentChapterId, contentLoadVersion, readerMode) {
+                key(currentChapterId, contentLoadVersion, effectiveReaderMode) {
                     if (isVerticalMode) {
                         val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageForContent)
                         LaunchedEffect(listState) {
@@ -734,6 +849,55 @@ fun ReaderScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Browser-style middle-click autoscroll anchor indicator
+        if (autoScrollActive && isVerticalMode) {
+            val anchor = autoScrollAnchor
+            val dy = autoScrollPointer.y - anchor.y
+            val accentColor = MaterialTheme.colorScheme.primary
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val radius = 17.dp.toPx()
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    radius = radius,
+                    center = anchor
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.85f),
+                    radius = radius,
+                    center = anchor,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+                // Center dot
+                drawCircle(
+                    color = Color.White,
+                    radius = 2.6.dp.toPx(),
+                    center = anchor
+                )
+                // Up triangle
+                val upColor = if (dy < -16f) accentColor else Color.White.copy(alpha = 0.65f)
+                val triW = 4.5.dp.toPx()
+                val triH = 4.dp.toPx()
+                val upTopY = anchor.y - radius + 4.dp.toPx()
+                val upPath = Path().apply {
+                    moveTo(anchor.x, upTopY)
+                    lineTo(anchor.x - triW, upTopY + triH)
+                    lineTo(anchor.x + triW, upTopY + triH)
+                    close()
+                }
+                drawPath(upPath, color = upColor)
+                // Down triangle
+                val downColor = if (dy > 16f) accentColor else Color.White.copy(alpha = 0.65f)
+                val downBotY = anchor.y + radius - 4.dp.toPx()
+                val downPath = Path().apply {
+                    moveTo(anchor.x, downBotY)
+                    lineTo(anchor.x - triW, downBotY - triH)
+                    lineTo(anchor.x + triW, downBotY - triH)
+                    close()
+                }
+                drawPath(downPath, color = downColor)
             }
         }
 
@@ -1066,9 +1230,38 @@ fun ReaderScreen(
 
                     if (!isNovel) {
                         AnimatedReadingModeSelector(
-                            selectedMode = readerMode,
-                            onSelectMode = { repository.preferences.setReaderMode(it) }
+                            selectedMode = effectiveReaderMode,
+                            onSelectMode = { chosen ->
+                                if (autoSwitchMangaManhwa) {
+                                    manualModeOverride = chosen
+                                } else {
+                                    manualModeOverride = null
+                                    repository.preferences.setReaderMode(chosen)
+                                }
+                            }
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Автопереключение манга / манхва", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Манга → горизонтальный, манхва → вертикальный",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoSwitchMangaManhwa,
+                                onCheckedChange = {
+                                    manualModeOverride = null
+                                    repository.preferences.setAutoSwitchMangaManhwa(it)
+                                }
+                            )
+                        }
 
                         // Image Zoom scaling control (50-300%)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

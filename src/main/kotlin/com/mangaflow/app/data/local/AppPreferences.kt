@@ -30,6 +30,7 @@ private data class PersistedPrefs(
     val language: String = MangaLanguage.ALL.code,
     val ranobeLanguage: String = MangaLanguage.ALL.code,
     val readerMode: String = ReaderMode.VERTICAL.key,
+    val autoSwitchMangaManhwa: Boolean = false,
     val v4SenkuroComxMigrated: Boolean = false,
     val v5WebOfComicsMigrated: Boolean = false,
     val readerDarkTheme: Boolean = true,
@@ -134,6 +135,9 @@ class AppPreferences(
 
     private val _readerMode = MutableStateFlow(ReaderMode.fromKey(current.readerMode))
     val readerMode: StateFlow<ReaderMode> = _readerMode.asStateFlow()
+
+    private val _autoSwitchMangaManhwa = MutableStateFlow(current.autoSwitchMangaManhwa)
+    val autoSwitchMangaManhwa: StateFlow<Boolean> = _autoSwitchMangaManhwa.asStateFlow()
 
     private val _readerDarkTheme = MutableStateFlow(current.readerDarkTheme)
     val readerDarkTheme: StateFlow<Boolean> = _readerDarkTheme.asStateFlow()
@@ -240,6 +244,11 @@ class AppPreferences(
     fun setReaderMode(mode: ReaderMode) {
         _readerMode.value = mode
         update { it.copy(readerMode = mode.key) }
+    }
+
+    fun setAutoSwitchMangaManhwa(enabled: Boolean) {
+        _autoSwitchMangaManhwa.value = enabled
+        update { it.copy(autoSwitchMangaManhwa = enabled) }
     }
 
     fun setReaderDarkTheme(dark: Boolean) {

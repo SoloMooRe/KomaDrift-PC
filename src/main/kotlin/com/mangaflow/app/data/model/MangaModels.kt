@@ -87,6 +87,54 @@ enum class ReaderMode(val key: String, val labelRu: String) {
             "ltr", "rtl", "horizontal" -> HORIZONTAL
             else -> VERTICAL
         }
+
+        private val verticalKeywords = listOf(
+            "манхва", "manhwa", "маньхуа", "manhua",
+            "вебтун", "webtoon", "long strip", "длинная полоса",
+            "web comic", "webcomic", "веб-манга", "веб-комикс", "в цвете", "full color"
+        )
+        private val mangaKeywords = listOf("манга", "manga")
+
+        /**
+         * Determines the preferred reading mode when "Автопереключение манга / манхва" is enabled:
+         * - Manhwa / Manhua / Webtoon / Long Strip -> VERTICAL
+         * - Manga -> HORIZONTAL
+         */
+        fun detectForTitle(
+            titleType: String = "",
+            genres: List<String> = emptyList(),
+            altTitle: String = "",
+            fallback: ReaderMode = VERTICAL
+        ): ReaderMode {
+            val typeLower = titleType.lowercase().trim()
+            val genresLower = genres.map { it.lowercase().trim() }
+
+            if (typeLower.isNotBlank()) {
+                if (verticalKeywords.any { it in typeLower }) return VERTICAL
+                if (mangaKeywords.any { it == typeLower || it in typeLower }) {
+                    val isExplicitWebtoon = genresLower.any { g ->
+                        "вебтун" in g || "webtoon" in g || "long strip" in g || "длинная полоса" in g
+                    }
+                    return if (isExplicitWebtoon) VERTICAL else HORIZONTAL
+                }
+            }
+
+            if (genresLower.any { g -> verticalKeywords.any { kw -> kw in g } }) {
+                return VERTICAL
+            }
+            if (genresLower.any { g -> mangaKeywords.any { kw -> g == kw } }) {
+                return HORIZONTAL
+            }
+
+            if (altTitle.any { it in '\uAC00'..'\uD7AF' }) {
+                return VERTICAL // Korean Hangul -> Manhwa
+            }
+            if (altTitle.any { it in '\u3040'..'\u30FF' }) {
+                return HORIZONTAL // Japanese Kana -> Manga
+            }
+
+            return fallback
+        }
     }
 }
 
@@ -143,6 +191,7 @@ data class MangaDetails(
     val description: String,
     val author: String = "",
     val status: String = "",
+    val titleType: String = "",
     val genres: List<String> = emptyList(),
     val chapters: List<ChapterItem> = emptyList()
 )

@@ -203,7 +203,9 @@ class ReMangaSource(
         val rawDesc = data.str("description")
         val description = if (rawDesc.isNotBlank()) Jsoup.parse(rawDesc).text() else "Описание отсутствует."
         val status = data.obj("status")?.str("name").orEmpty().ifBlank { manga.status }
+        val titleType = data.obj("type")?.str("name").orEmpty()
         val genres = mutableListOf<String>()
+        if (titleType.isNotBlank()) genres.add(titleType)
         data.getAsJsonArray("genres")?.forEach { g ->
             g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
         }
@@ -277,7 +279,8 @@ class ReMangaSource(
             manga = manga.copy(coverUrl = coverUrl, status = status),
             description = description,
             status = status,
-            genres = genres,
+            titleType = titleType,
+            genres = genres.distinct(),
             chapters = chapters
         )
     }
