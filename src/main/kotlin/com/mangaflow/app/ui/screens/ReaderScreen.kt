@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,9 +47,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
@@ -64,6 +67,8 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -77,8 +82,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,6 +112,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -153,6 +159,7 @@ fun ReaderScreen(
     val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val readerPageWidthPercent by repository.preferences.readerPageWidthPercent.collectAsState()
+    val readerImageZoom by repository.preferences.readerImageZoom.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
     val novelTheme by repository.preferences.novelTheme.collectAsState()
@@ -174,8 +181,8 @@ fun ReaderScreen(
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
-    var pagedZoom by remember { mutableFloatStateOf(1f) }
     var pagedOffset by remember { mutableStateOf(Offset.Zero) }
+    var lastWheelFlipMs by remember { mutableLongStateOf(0L) }
 
     val mangaTitle = libraryEntity?.title
         ?: repository.getCachedManga(mangaKey)?.title
@@ -208,7 +215,6 @@ fun ReaderScreen(
         val pageBeforeReload = currentPageIndex
         isLoading = true
         errorMsg = null
-        pagedZoom = 1f
         pagedOffset = Offset.Zero
         try {
             if (rawChapters.isEmpty()) {
@@ -305,11 +311,16 @@ fun ReaderScreen(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagesList.size.coerceAtLeast(1) })
     val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
 
+    fun setZoom(next: Float) {
+        val clamped = next.coerceIn(0.50f, 3.00f)
+        repository.preferences.setReaderImageZoom(clamped)
+        if (clamped <= 1.01f) pagedOffset = Offset.Zero
+    }
+
     fun navigatePagedDelta(delta: Int) {
         if (pagesList.isEmpty()) return
         val next = pagerState.currentPage + delta
         if (next in pagesList.indices) {
-            pagedZoom = 1f
             pagedOffset = Offset.Zero
             scope.launch { pagerState.animateScrollToPage(next) }
         } else if (next >= pagesList.size && nextChapter != null) {
@@ -344,12 +355,13 @@ fun ReaderScreen(
         if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null) {
             snapshotFlow { pagerState.currentPage }.collect { idx ->
                 currentPageIndex = idx
-                pagedZoom = 1f
                 pagedOffset = Offset.Zero
                 repository.saveReadingProgress(mangaKey, currentChapter!!, idx, pagesList.size)
             }
         }
     }
+
+    val zoomPercent = (readerImageZoom * 100f).roundToInt()
 
     Box(
         modifier = Modifier
@@ -432,55 +444,49 @@ fun ReaderScreen(
                     Key.Equals, Key.NumPadAdd -> {
                         if (isNovel) {
                             repository.preferences.setNovelFontSize(novelFontSize + 1)
-                        } else if (isVerticalMode) {
-                            repository.preferences.setReaderPageWidthPercent(readerPageWidthPercent + 5)
                         } else {
-                            pagedZoom = (pagedZoom + 0.25f).coerceIn(1f, 3.5f)
+                            setZoom(readerImageZoom + 0.15f)
                         }
                         true
                     }
                     Key.Minus, Key.NumPadSubtract -> {
                         if (isNovel) {
                             repository.preferences.setNovelFontSize(novelFontSize - 1)
-                        } else if (isVerticalMode) {
-                            repository.preferences.setReaderPageWidthPercent(readerPageWidthPercent - 5)
                         } else {
-                            pagedZoom = (pagedZoom - 0.25f).coerceIn(1f, 3.5f)
-                            if (pagedZoom <= 1.01f) pagedOffset = Offset.Zero
+                            setZoom(readerImageZoom - 0.15f)
                         }
                         true
                     }
                     Key.Zero, Key.NumPad0 -> {
-                        if (!isNovel && isVerticalMode) {
-                            repository.preferences.setReaderPageWidthPercent(72)
-                        } else {
-                            pagedZoom = 1f
-                            pagedOffset = Offset.Zero
+                        if (!isNovel) {
+                            setZoom(1.0f)
                         }
                         true
                     }
                     else -> false
                 }
             }
-            .onPointerEvent(PointerEventType.Scroll) { pointerEvent ->
+            // Intercept Ctrl + Mouse Wheel in PointerEventPass.Initial and consume it BEFORE
+            // LazyColumn / HorizontalPager ever receives the scroll delta!
+            .onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { pointerEvent ->
+                val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                 if (pointerEvent.keyboardModifiers.isCtrlPressed) {
-                    val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                    pointerEvent.changes.forEach { it.consume() }
                     if (deltaY != 0f) {
                         if (isNovel) {
                             repository.preferences.setNovelFontSize(novelFontSize + if (deltaY < 0) 1 else -1)
-                        } else if (isVerticalMode) {
-                            repository.preferences.setReaderPageWidthPercent(
-                                readerPageWidthPercent + if (deltaY < 0) 5 else -5
-                            )
                         } else {
-                            pagedZoom = (pagedZoom + if (deltaY < 0) 0.2f else -0.2f).coerceIn(1f, 3.5f)
-                            if (pagedZoom <= 1.01f) pagedOffset = Offset.Zero
+                            val step = if (deltaY < 0) 0.10f else -0.10f
+                            setZoom(readerImageZoom + step)
                         }
                     }
-                } else if (!isVerticalMode && pagedZoom <= 1.05f) {
-                    val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                    if (deltaY > 0.2f) navigatePagedDelta(1)
-                    else if (deltaY < -0.2f) navigatePagedDelta(-1)
+                } else if (!isVerticalMode && readerImageZoom <= 1.05f && deltaY != 0f) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastWheelFlipMs >= 160L) {
+                        lastWheelFlipMs = now
+                        pointerEvent.changes.forEach { it.consume() }
+                        if (deltaY > 0f) navigatePagedDelta(1) else navigatePagedDelta(-1)
+                    }
                 }
             }
     ) {
@@ -569,32 +575,45 @@ fun ReaderScreen(
                 val pages = (content as ChapterContent.Pages).pages
                 if (isVerticalMode) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val targetWidth = maxWidth * (readerPageWidthPercent / 100f)
+                        val viewportWidth = maxWidth
+                        val baseWidth = viewportWidth * (readerPageWidthPercent / 100f)
+                        val scaledWidth = baseWidth * readerImageZoom
+                        val hScroll = rememberScrollState()
+                        val needsHScroll = scaledWidth > viewportWidth
+
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                            LazyColumn(
-                                state = listState,
-                                reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
-                                contentPadding = PaddingValues(top = 0.dp, bottom = 72.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .pointerInput(Unit) {
-                                        detectTapGestures(onTap = { showReaderUi = !showReaderUi })
-                                    }
+                                    .then(if (needsHScroll) Modifier.horizontalScroll(hScroll) else Modifier),
+                                contentAlignment = Alignment.TopCenter
                             ) {
-                                itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
-                                    ReaderPageImage(
-                                        page = page,
-                                        fillHeight = false,
-                                        modifier = Modifier.width(targetWidth)
-                                    )
-                                }
-                                item {
-                                    ChapterEndFooter(
-                                        nextChapter = nextChapter,
-                                        subtleColor = barSubtleColor,
-                                        onNext = { switchToChapter(it, markCurrentFinished = true) }
-                                    )
+                                LazyColumn(
+                                    state = listState,
+                                    reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
+                                    contentPadding = PaddingValues(top = 0.dp, bottom = 72.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(if (needsHScroll) scaledWidth else viewportWidth)
+                                        .fillMaxHeight()
+                                        .pointerInput(Unit) {
+                                            detectTapGestures(onTap = { showReaderUi = !showReaderUi })
+                                        }
+                                ) {
+                                    itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
+                                        ReaderPageImage(
+                                            page = page,
+                                            fillHeight = false,
+                                            modifier = Modifier.width(scaledWidth)
+                                        )
+                                    }
+                                    item {
+                                        ChapterEndFooter(
+                                            nextChapter = nextChapter,
+                                            subtleColor = barSubtleColor,
+                                            onNext = { switchToChapter(it, markCurrentFinished = true) }
+                                        )
+                                    }
                                 }
                             }
                             VerticalScrollbar(
@@ -610,15 +629,15 @@ fun ReaderScreen(
                     HorizontalPager(
                         state = pagerState,
                         reverseLayout = (readerMode == ReaderMode.RTL),
-                        userScrollEnabled = pagedZoom <= 1.05f,
+                        userScrollEnabled = readerImageZoom <= 1.05f,
                         modifier = Modifier.fillMaxSize()
                     ) { pageIdx ->
                         DesktopZoomablePage(
                             page = pages[pageIdx],
-                            zoom = pagedZoom,
+                            zoom = readerImageZoom,
                             offset = pagedOffset,
                             onZoomChange = { nextScale, nextOff ->
-                                pagedZoom = nextScale
+                                setZoom(nextScale)
                                 pagedOffset = nextOff
                             },
                             onLeftZoneClick = { navigatePagedDelta(if (readerMode == ReaderMode.RTL) 1 else -1) },
@@ -630,7 +649,7 @@ fun ReaderScreen(
             }
         }
 
-        // Software dimming overlay for Reader Brightness on PC (non-blocking)
+        // Software dimming overlay for Reader Brightness on PC
         val dimAlpha = ((1f - readerBrightness) * 0.78f).coerceIn(0f, 0.72f)
         if (dimAlpha > 0.01f) {
             Box(
@@ -702,7 +721,15 @@ fun ReaderScreen(
                             }
                         }
 
-                        // Quick PC shortcuts hint + chapter arrows + fullscreen button
+                        if (!isNovel && zoomPercent != 100) {
+                            CompactChip(
+                                label = "Масштаб $zoomPercent%",
+                                selected = true,
+                                onClick = { setZoom(1.0f) },
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                        }
+
                         Text(
                             text = "←/→ стр. • Ctrl+Колесо зум • F11 экран • Esc выход",
                             color = barSubtleColor.copy(alpha = 0.78f),
@@ -927,11 +954,14 @@ fun ReaderScreen(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
-                modifier = Modifier.widthIn(min = 440.dp, max = 560.dp)
+                modifier = Modifier
+                    .widthIn(min = 440.dp, max = 560.dp)
+                    .heightIn(max = 640.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -951,6 +981,60 @@ fun ReaderScreen(
                             selectedMode = readerMode,
                             onSelectMode = { repository.preferences.setReaderMode(it) }
                         )
+
+                        // Image Zoom scaling control (works in ALL manga reading modes + Ctrl+Wheel)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Масштаб изображения", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = { setZoom(readerImageZoom - 0.10f) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ZoomOut, contentDescription = "Уменьшить", modifier = Modifier.size(16.dp))
+                                    }
+                                    Text(
+                                        text = "$zoomPercent%",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    IconButton(
+                                        onClick = { setZoom(readerImageZoom + 0.10f) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ZoomIn, contentDescription = "Увеличить", modifier = Modifier.size(16.dp))
+                                    }
+                                    if (zoomPercent != 100) {
+                                        CompactChip(
+                                            label = "100%",
+                                            selected = false,
+                                            onClick = { setZoom(1.0f) }
+                                        )
+                                    }
+                                }
+                            }
+                            SlimReaderSlider(
+                                value = zoomPercent,
+                                minVal = 50,
+                                maxIndex = 300,
+                                activeColor = MaterialTheme.colorScheme.primary,
+                                inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                onValueChange = { pct -> setZoom(pct / 100f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -970,7 +1054,7 @@ fun ReaderScreen(
                         }
                     }
 
-                    // Desktop Webtoon page width slider
+                    // Desktop Webtoon base page width slider
                     if (!isNovel && isVerticalMode) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -981,7 +1065,7 @@ fun ReaderScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Ширина страниц", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Ширина колонки вебтуна", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Text(
                                     text = "$readerPageWidthPercent%",

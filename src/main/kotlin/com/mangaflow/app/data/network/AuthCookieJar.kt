@@ -54,7 +54,7 @@ private data class StoredCookie(
  * importing cookies pasted from a desktop browser for authenticated site access.
  */
 class WebViewCookieJar(
-    private val file: File = AppPaths.cookiesFile
+    private val fileProvider: () -> File = { AppPaths.cookiesFile }
 ) : CookieJar {
     private val gson = GsonBuilder().setPrettyPrinting().create()
     private val lock = Any()
@@ -65,6 +65,7 @@ class WebViewCookieJar(
     }
 
     private fun loadFromDisk() {
+        val file = fileProvider()
         try {
             if (!file.exists() || file.length() == 0L) return
             val type = object : TypeToken<List<StoredCookie>>() {}.type
@@ -82,8 +83,9 @@ class WebViewCookieJar(
         }
     }
 
-    private fun persistToDisk() {
+    fun persistToDisk() {
         synchronized(lock) {
+            val file = fileProvider()
             try {
                 val now = System.currentTimeMillis()
                 val all = store.values.flatten()

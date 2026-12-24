@@ -63,6 +63,9 @@ import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.ui.components.AppUpdateDialogHost
+import com.mangaflow.app.ui.components.ThemedWindowFrame
+import com.mangaflow.app.ui.components.computeFullMonitorBounds
+import com.mangaflow.app.ui.components.computeUsableScreenBounds
 import com.mangaflow.app.ui.screens.AccountsScreen
 import com.mangaflow.app.ui.screens.CatalogScreen
 import com.mangaflow.app.ui.screens.DownloadsScreen
@@ -76,6 +79,9 @@ import com.mangaflow.app.ui.theme.MangaFlowTheme
 import org.jetbrains.skia.Image as SkiaImage
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
+import java.awt.Rectangle
+import java.io.File
+import javax.swing.SwingUtilities
 
 private enum class SidebarTab(
     val label: String,
@@ -130,11 +136,7 @@ fun main() = application {
     val refreshRateHz = remember { detectMonitorRefreshRateHz() }
 
     val windowState = rememberWindowState(
-        placement = if (container.preferences.savedWindowMaximized) {
-            WindowPlacement.Maximized
-        } else {
-            WindowPlacement.Floating
-        },
+        placement = WindowPlacement.Floating,
         position = WindowPosition(Alignment.Center),
         size = DpSize(
             container.preferences.savedWindowWidth.dp,
@@ -142,22 +144,103 @@ fun main() = application {
         )
     )
 
-    var placementBeforeFullscreen by remember { mutableStateOf(windowState.placement) }
-    val isFullscreen = windowState.placement == WindowPlacement.Fullscreen
+    // Custom borderless maximize & fullscreen state (NEVER uses AWT exclusive setFullScreenWindow which freezes Direct3D)
+    var isMaximized by remember { mutableStateOf(container.preferences.savedWindowMaximized) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var savedFloatingBounds by remember { mutableStateOf<Rectangle?>(null) }
+    var wasMaximizedBeforeFullscreen by remember { mutableStateOf(false) }
+    var awtWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
 
-    fun toggleFullscreen() {
-        if (windowState.placement == WindowPlacement.Fullscreen) {
-            windowState.placement = placementBeforeFullscreen
-        } else {
-            placementBeforeFullscreen = windowState.placement
-            windowState.placement = WindowPlacement.Fullscreen
+    fun applyBoundsSafe(rect: Rectangle) {
+        val w = awtWindowRef ?: return
+        SwingUtilities.invokeLater {
+            w.bounds = rect
+            w.validate()
+            w.repaint()
         }
     }
 
-    fun exitFullscreen() {
-        if (windowState.placement == WindowPlacement.Fullscreen) {
-            windowState.placement = placementBeforeFullscreen
+    fun toggleMaximize() {
+        val w = awtWindowRef ?: return
+        if (isFullscreen) {
+            isFullscreen = false
         }
+        if (isMaximized) {
+            isMaximized = false
+            val restore = savedFloatingBounds ?: Rectangle(
+                100,
+                80,
+                container.preferences.savedWindowWidth,
+                container.preferences.savedWindowHeight
+            )
+            applyBoundsSafe(restore)
+        } else {
+            savedFloatingBounds = Rectangle(w.bounds)
+            isMaximized = true
+            applyBoundsSafe(computeUsableScreenBounds(w))
+        }
+    }
+
+    fun enterFullscreen() {
+        val w = awtWindowRef ?: return
+        if (isFullscreen) return
+        if (!isMaximized) {
+            savedFloatingBounds = Rectangle(w.bounds)
+        }
+        wasMaximizedBeforeFullscreen = isMaximized
+        isFullscreen = true
+        applyBoundsSafe(computeFullMonitorBounds(w))
+    }
+
+    fun exitFullscreen() {
+        val w = awtWindowRef ?: return
+        if (!isFullscreen) return
+        isFullscreen = false
+        if (wasMaximizedBeforeFullscreen) {
+            isMaximized = true
+            applyBoundsSafe(computeUsableScreenBounds(w))
+        } else {
+            isMaximized = false
+            val restore = savedFloatingBounds ?: Rectangle(
+                100,
+                80,
+                container.preferences.savedWindowWidth,
+                container.preferences.savedWindowHeight
+            )
+            applyBoundsSafe(restore)
+        }
+    }
+
+    fun toggleFullscreen() {
+        if (isFullscreen) exitFullscreen() else enterFullscreen()
+    }
+
+    fun restoreForDrag(screenX: Int, screenY: Int) {
+        val w = awtWindowRef ?: return
+        if (!isMaximized) return
+        val targetW = savedFloatingBounds?.width ?: container.preferences.savedWindowWidth
+        val targetH = savedFloatingBounds?.height ?: container.preferences.savedWindowHeight
+        val ratio = ((screenX - w.x).toFloat() / w.width.coerceAtLeast(1).toFloat()).coerceIn(0.15f, 0.85f)
+        val newX = screenX - (targetW * ratio).toInt()
+        val newY = (screenY - 18).coerceAtLeast(0)
+        isMaximized = false
+        val rect = Rectangle(newX, newY, targetW, targetH)
+        savedFloatingBounds = rect
+        w.bounds = rect
+    }
+
+    fun saveGeometryAndExit() {
+        val boundsToSave = if (isMaximized || isFullscreen) {
+            savedFloatingBounds
+        } else {
+            awtWindowRef?.bounds
+        }
+        container.preferences.saveWindowGeometry(
+            width = boundsToSave?.width ?: container.preferences.savedWindowWidth,
+            height = boundsToSave?.height ?: container.preferences.savedWindowHeight,
+            maximized = if (isFullscreen) wasMaximizedBeforeFullscreen else isMaximized
+        )
+        exitApp()
     }
 
     val backStack = remember { mutableStateListOf<Screen>(Screen.Tab(SidebarTab.CATALOG)) }
@@ -170,19 +253,12 @@ fun main() = application {
     }
 
     Window(
-        onCloseRequest = {
-            if (windowState.placement != WindowPlacement.Fullscreen) {
-                container.preferences.saveWindowGeometry(
-                    width = windowState.size.width.value.toInt(),
-                    height = windowState.size.height.value.toInt(),
-                    maximized = windowState.placement == WindowPlacement.Maximized
-                )
-            }
-            exitApp()
-        },
+        onCloseRequest = { saveGeometryAndExit() },
         state = windowState,
         title = "KomaDrift PC",
         icon = appIconBitmap?.let { BitmapPainter(it) },
+        undecorated = true,
+        resizable = true,
         onPreviewKeyEvent = { event ->
             if (event.type == KeyEventType.KeyDown) {
                 when (event.key) {
@@ -192,11 +268,16 @@ fun main() = application {
                     }
                     Key.Escape -> {
                         val top = backStack.lastOrNull()
-                        if (top !is Screen.Reader && backStack.size > 1) {
-                            popBack()
-                            true
-                        } else {
-                            false
+                        when {
+                            isFullscreen -> {
+                                exitFullscreen()
+                                true
+                            }
+                            top !is Screen.Reader && backStack.size > 1 -> {
+                                popBack()
+                                true
+                            }
+                            else -> false
                         }
                     }
                     else -> false
@@ -206,8 +287,13 @@ fun main() = application {
             }
         }
     ) {
-        LaunchedEffect(Unit) {
+        LaunchedEffect(window) {
+            awtWindowRef = window
             window.minimumSize = Dimension(900, 620)
+            savedFloatingBounds = Rectangle(window.bounds)
+            if (isMaximized) {
+                applyBoundsSafe(computeUsableScreenBounds(window))
+            }
         }
 
         val darkTheme by container.preferences.darkTheme.collectAsState()
@@ -221,21 +307,36 @@ fun main() = application {
         }
 
         MangaFlowTheme(darkTheme = darkTheme) {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                modifier = Modifier.fillMaxSize()
+            ThemedWindowFrame(
+                window = window,
+                title = "KomaDrift PC",
+                versionLabel = "v${BuildConfig.VERSION_NAME}",
+                appIconBitmap = appIconBitmap,
+                isMaximized = isMaximized,
+                isFullscreen = isFullscreen,
+                onMinimize = { windowState.isMinimized = true },
+                onToggleMaximize = ::toggleMaximize,
+                onToggleFullscreen = ::toggleFullscreen,
+                onRestoreForDrag = ::restoreForDrag,
+                onClose = ::saveGeometryAndExit
             ) {
-                KomaDriftDesktopRoot(
-                    repository = container.repository,
-                    updateManager = container.updateManager,
-                    appIconBitmap = appIconBitmap,
-                    activeRefreshRateHz = refreshRateHz,
-                    backStack = backStack,
-                    isFullscreen = isFullscreen,
-                    onToggleFullscreen = ::toggleFullscreen,
-                    onExitFullscreen = ::exitFullscreen,
-                    onBack = ::popBack
-                )
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    KomaDriftDesktopRoot(
+                        repository = container.repository,
+                        updateManager = container.updateManager,
+                        appIconBitmap = appIconBitmap,
+                        activeRefreshRateHz = refreshRateHz,
+                        backStack = backStack,
+                        isFullscreen = isFullscreen,
+                        onRelocateDataDir = { dir -> container.relocateDataDirectory(dir) },
+                        onToggleFullscreen = ::toggleFullscreen,
+                        onExitFullscreen = ::exitFullscreen,
+                        onBack = ::popBack
+                    )
+                }
             }
             AppUpdateDialogHost(updateManager = container.updateManager)
         }
@@ -250,6 +351,7 @@ private fun KomaDriftDesktopRoot(
     activeRefreshRateHz: Float,
     backStack: MutableList<Screen>,
     isFullscreen: Boolean,
+    onRelocateDataDir: suspend (File) -> Result<File>,
     onToggleFullscreen: () -> Unit,
     onExitFullscreen: () -> Unit,
     onBack: () -> Unit
@@ -318,6 +420,7 @@ private fun KomaDriftDesktopRoot(
                         repository = repository,
                         updateManager = updateManager,
                         activeRefreshRateHz = activeRefreshRateHz,
+                        onRelocateDataDir = onRelocateDataDir,
                         onOpenSources = { backStack.add(Screen.Sources) },
                         onOpenAccounts = { backStack.add(Screen.Accounts) }
                     )
@@ -381,7 +484,6 @@ private fun DesktopSidebar(
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Brand header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier

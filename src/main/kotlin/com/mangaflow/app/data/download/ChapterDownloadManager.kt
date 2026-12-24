@@ -37,11 +37,13 @@ class ChapterDownloadManager(
     private val downloadDao: DownloadDao,
     private val libraryDao: LibraryDao,
     private val preferences: AppPreferences? = null,
-    private val downloadsRoot: File = AppPaths.downloadsDir
+    private val downloadsRootProvider: () -> File = { AppPaths.downloadsDir }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrency = Semaphore(3)
     private val gson = Gson()
+    private val downloadsRoot: File
+        get() = downloadsRootProvider().apply { mkdirs() }
 
     private val _activeTasks = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
     val activeTasks: StateFlow<Map<String, DownloadTaskState>> = _activeTasks.asStateFlow()

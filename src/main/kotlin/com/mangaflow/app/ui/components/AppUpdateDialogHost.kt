@@ -44,9 +44,7 @@ fun AppUpdateDialogHost(
                 onDismissRequest = { updateManager.dismissDialog() },
                 title = { Text("У вас последняя версия") },
                 text = {
-                    Text(
-                        "Установлена актуальная версия KomaDrift PC v${s.currentVersion} (${updateManager.activeRepoSlug()})."
-                    )
+                    Text("Установлена актуальная версия KomaDrift PC v${s.currentVersion}.")
                 },
                 confirmButton = {
                     TextButton(onClick = { updateManager.dismissDialog() }) {

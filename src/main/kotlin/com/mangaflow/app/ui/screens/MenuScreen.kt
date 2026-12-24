@@ -28,24 +28,21 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,13 +65,18 @@ import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.data.update.UpdateUiState
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactTopBar
+import com.mangaflow.app.ui.theme.MintSuccess
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun MenuScreen(
     repository: MangaRepository,
     updateManager: AppUpdateManager,
     activeRefreshRateHz: Float,
+    onRelocateDataDir: suspend (File) -> Result<File>,
     onOpenSources: () -> Unit,
     onOpenAccounts: () -> Unit
 ) {
@@ -84,7 +86,7 @@ fun MenuScreen(
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     val darkTheme by repository.preferences.darkTheme.collectAsState()
     val autoCheckUpdates by repository.preferences.autoCheckUpdates.collectAsState()
-    val githubRepo by repository.preferences.githubRepo.collectAsState()
+    val currentDataDir by AppPaths.dataDirFlow.collectAsState()
     val updateState by updateManager.state.collectAsState()
     val authStates by repository.preferences.authStates.collectAsState()
 
@@ -97,9 +99,26 @@ fun MenuScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var showRepoDialog by remember { mutableStateOf(false) }
-    var repoDraft by remember { mutableStateOf("") }
-    var repoError by remember { mutableStateOf<String?>(null) }
+    var migratingFolder by remember { mutableStateOf(false) }
+    var folderStatusMsg by remember { mutableStateOf<String?>(null) }
+    var folderStatusIsError by remember { mutableStateOf(false) }
+
+    fun applyNewFolder(target: File) {
+        scope.launch {
+            migratingFolder = true
+            folderStatusMsg = "Перенос базы данных и загрузок..."
+            folderStatusIsError = false
+            val res = onRelocateDataDir(target)
+            migratingFolder = false
+            if (res.isSuccess) {
+                folderStatusMsg = "Папка успешно изменена: ${res.getOrNull()?.absolutePath}"
+                folderStatusIsError = false
+            } else {
+                folderStatusMsg = "Ошибка переноса: ${res.exceptionOrNull()?.message ?: "не удалось переместить"}"
+                folderStatusIsError = true
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         CompactTopBar(title = "Меню и настройки")
@@ -308,46 +327,108 @@ fun MenuScreen(
                     }
                 }
 
-                // Data folder card (PC)
+                // Data & downloads folder card (with Change + Open + Reset)
                 item {
+                    val isCustom = remember(currentDataDir) { AppPaths.isCustomDataDir }
                     Card(
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { AppPaths.openInFileManager(AppPaths.dataDir) }
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Папка данных и загрузок", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Папка данных и загрузок", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = currentDataDir.absolutePath,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (!folderStatusMsg.isNullOrBlank()) {
                                 Text(
-                                    text = AppPaths.dataDir.absolutePath,
+                                    text = folderStatusMsg!!,
                                     fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (folderStatusIsError) MaterialTheme.colorScheme.error else MintSuccess
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    enabled = !migratingFolder,
+                                    onClick = {
+                                        scope.launch {
+                                            val chosen = withContext(Dispatchers.IO) {
+                                                AppPaths.chooseFolderDialog(currentDataDir)
+                                            }
+                                            if (chosen != null) {
+                                                applyNewFolder(chosen)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.height(38.dp)
+                                ) {
+                                    if (migratingFolder) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Перенос...", fontSize = 13.sp)
+                                    } else {
+                                        Icon(Icons.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Изменить папку", fontSize = 13.sp)
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    enabled = !migratingFolder,
+                                    onClick = { AppPaths.openInFileManager(currentDataDir) },
+                                    modifier = Modifier.height(38.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Открыть", fontSize = 13.sp)
+                                }
+
+                                if (isCustom) {
+                                    OutlinedButton(
+                                        enabled = !migratingFolder,
+                                        onClick = { applyNewFolder(AppPaths.defaultDataDir) },
+                                        modifier = Modifier.height(38.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("По умолчанию", fontSize = 13.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                // Online Updates (GitHub Releases — bound to SoloMooRe/KomaDrift-PC)
+                // Online Updates (fixed to SoloMooRe/KomaDrift-PC, no repo editing)
                 item {
                     val isChecking = updateState is UpdateUiState.Checking
                     Card(
@@ -366,24 +447,15 @@ fun MenuScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Онлайн-обновления KomaDrift PC (GitHub)",
+                                        text = "Онлайн-обновления KomaDrift PC",
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "Версия v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Репозиторий: $githubRepo",
+                                        text = "Установлена версия v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        repoDraft = githubRepo
-                                        repoError = null
-                                        showRepoDialog = true
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "Изменить репозиторий", modifier = Modifier.size(18.dp))
                                 }
                             }
 
@@ -443,64 +515,5 @@ fun MenuScreen(
                     .padding(end = 4.dp, top = 6.dp, bottom = 6.dp)
             )
         }
-    }
-
-    if (showRepoDialog) {
-        AlertDialog(
-            onDismissRequest = { showRepoDialog = false },
-            title = { Text("Репозиторий обновлений GitHub") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Укажите репозиторий в формате owner/repo или ссылку GitHub:",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = repoDraft,
-                        onValueChange = {
-                            repoDraft = it
-                            repoError = null
-                        },
-                        label = { Text("Репозиторий (например: ${BuildConfig.GITHUB_REPO})") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (!repoError.isNullOrBlank()) {
-                        Text(repoError!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val normalized = AppUpdateManager.normalizeRepoSlug(repoDraft)
-                        if (normalized == null) {
-                            repoError = "Неверный формат. Пример: SoloMooRe/KomaDrift-PC"
-                        } else {
-                            repository.preferences.setGithubRepo(normalized)
-                            showRepoDialog = false
-                        }
-                    }
-                ) {
-                    Text("Сохранить")
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            repository.preferences.setGithubRepo(BuildConfig.GITHUB_REPO)
-                            showRepoDialog = false
-                        }
-                    ) {
-                        Text("По умолчанию")
-                    }
-                    TextButton(onClick = { showRepoDialog = false }) {
-                        Text("Отмена")
-                    }
-                }
-            }
-        )
     }
 }

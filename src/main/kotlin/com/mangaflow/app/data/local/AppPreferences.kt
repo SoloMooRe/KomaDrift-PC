@@ -1,7 +1,6 @@
 package com.mangaflow.app.data.local
 
 import com.google.gson.GsonBuilder
-import com.mangaflow.app.BuildConfig
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.NovelTheme
 import com.mangaflow.app.data.model.ReaderMode
@@ -24,13 +23,13 @@ private data class PersistedPrefs(
     val readerDarkTheme: Boolean = true,
     val readerBrightness: Float = 1.0f,
     val readerPageWidthPercent: Int = 72,
+    val readerImageZoom: Float = 1.0f,
     val imageServers: Map<String, String> = emptyMap(),
     val novelFontSize: Int = 18,
     val novelTheme: String = NovelTheme.DARK.key,
     val offlineOnly: Boolean = false,
     val darkTheme: Boolean = true,
     val highRefreshRate: Boolean = true,
-    val githubRepo: String = "",
     val autoCheckUpdates: Boolean = true,
     val authStates: Map<String, SourceAuthState> = emptyMap(),
     val windowWidth: Int = 1280,
@@ -39,7 +38,7 @@ private data class PersistedPrefs(
 )
 
 class AppPreferences(
-    private val file: File = AppPaths.prefsFile
+    private val fileProvider: () -> File = { AppPaths.prefsFile }
 ) {
     private val gson = GsonBuilder().setPrettyPrinting().create()
     private val lock = Any()
@@ -101,6 +100,9 @@ class AppPreferences(
     private val _readerPageWidthPercent = MutableStateFlow(current.readerPageWidthPercent.coerceIn(40, 100))
     val readerPageWidthPercent: StateFlow<Int> = _readerPageWidthPercent.asStateFlow()
 
+    private val _readerImageZoom = MutableStateFlow(current.readerImageZoom.coerceIn(0.5f, 3.0f))
+    val readerImageZoom: StateFlow<Float> = _readerImageZoom.asStateFlow()
+
     private val _imageServers = MutableStateFlow(current.imageServers)
     val imageServers: StateFlow<Map<String, String>> = _imageServers.asStateFlow()
 
@@ -119,11 +121,6 @@ class AppPreferences(
     private val _highRefreshRate = MutableStateFlow(current.highRefreshRate)
     val highRefreshRate: StateFlow<Boolean> = _highRefreshRate.asStateFlow()
 
-    private val _githubRepo = MutableStateFlow(
-        current.githubRepo.trim().ifBlank { BuildConfig.GITHUB_REPO }
-    )
-    val githubRepo: StateFlow<String> = _githubRepo.asStateFlow()
-
     private val _autoCheckUpdates = MutableStateFlow(current.autoCheckUpdates)
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
 
@@ -139,6 +136,7 @@ class AppPreferences(
     val savedWindowMaximized: Boolean get() = current.windowMaximized
 
     private fun loadFromDisk(): PersistedPrefs {
+        val file = fileProvider()
         return try {
             if (file.exists() && file.length() > 0L) {
                 gson.fromJson(file.readText(Charsets.UTF_8), PersistedPrefs::class.java)
@@ -151,9 +149,14 @@ class AppPreferences(
         }
     }
 
+    fun persistCurrentToCurrentPath() {
+        update { it }
+    }
+
     private fun update(transform: (PersistedPrefs) -> PersistedPrefs) {
         synchronized(lock) {
             current = transform(current)
+            val file = fileProvider()
             try {
                 file.parentFile?.mkdirs()
                 val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -206,6 +209,12 @@ class AppPreferences(
         update { it.copy(readerPageWidthPercent = clamped) }
     }
 
+    fun setReaderImageZoom(zoom: Float) {
+        val clamped = ((zoom * 100f).toInt().coerceIn(50, 300)) / 100f
+        _readerImageZoom.value = clamped
+        update { it.copy(readerImageZoom = clamped) }
+    }
+
     fun getImageServer(sourceId: String): String? = _imageServers.value[sourceId]
 
     fun setImageServer(sourceId: String, serverId: String) {
@@ -238,12 +247,6 @@ class AppPreferences(
     fun setHighRefreshRate(enabled: Boolean) {
         _highRefreshRate.value = enabled
         update { it.copy(highRefreshRate = enabled) }
-    }
-
-    fun setGithubRepo(repo: String) {
-        val clean = repo.trim().ifBlank { BuildConfig.GITHUB_REPO }
-        _githubRepo.value = clean
-        update { it.copy(githubRepo = clean) }
     }
 
     fun setAutoCheckUpdates(enabled: Boolean) {

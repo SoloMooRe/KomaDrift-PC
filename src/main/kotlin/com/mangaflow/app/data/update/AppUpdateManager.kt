@@ -63,8 +63,7 @@ class AppUpdateManager(
     }
 
     fun activeRepoSlug(): String {
-        val saved = normalizeRepoSlug(preferences.githubRepo.value)
-        return saved ?: normalizeRepoSlug(BuildConfig.GITHUB_REPO) ?: DEFAULT_REPO
+        return normalizeRepoSlug(BuildConfig.GITHUB_REPO) ?: DEFAULT_REPO
     }
 
     suspend fun checkForUpdates(silentIfUpToDate: Boolean = false) {

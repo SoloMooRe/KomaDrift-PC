@@ -116,19 +116,23 @@ interface DownloadDao {
     suspend fun deleteForManga(mangaKey: String)
 }
 
-class MangaDatabase private constructor(dbFile: File) {
+class MangaDatabase private constructor(initialDbFile: File) {
     private val dbLock = Any()
-    private val connection: Connection
+    private var activeDbFile: File = initialDbFile
+    private var connection: Connection = openConnection(initialDbFile)
 
     private val libraryChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 32)
     private val progressChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 32)
     private val downloadChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 32)
 
     init {
+        createTables()
+    }
+
+    private fun openConnection(dbFile: File): Connection {
         dbFile.parentFile?.mkdirs()
         Class.forName("org.sqlite.JDBC")
-        connection = DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
-        createTables()
+        return DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
     }
 
     private fun createTables() {
@@ -201,6 +205,69 @@ class MangaDatabase private constructor(dbFile: File) {
                 st.execute("CREATE INDEX IF NOT EXISTS idx_downloads_manga ON downloaded_chapters(mangaKey);")
             }
         }
+    }
+
+    /**
+     * Safely checkpoints WAL, copies the SQLite database to [newDbFile], switches the live JDBC
+     * connection, and rewrites stored offline paths from [oldDownloadsRoot] to [newDownloadsRoot].
+     */
+    suspend fun relocateTo(
+        newDbFile: File,
+        oldDownloadsRoot: File,
+        newDownloadsRoot: File
+    ) = withContext(Dispatchers.IO) {
+        synchronized(dbLock) {
+            val oldCanonical = runCatching { activeDbFile.canonicalFile }.getOrDefault(activeDbFile)
+            val newCanonical = runCatching { newDbFile.canonicalFile }.getOrDefault(newDbFile)
+            if (oldCanonical == newCanonical) return@synchronized
+
+            try {
+                connection.createStatement().use { st ->
+                    st.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                connection.close()
+            } catch (_: Throwable) {
+            }
+
+            newDbFile.parentFile?.mkdirs()
+            if (activeDbFile.exists() && !newDbFile.exists()) {
+                activeDbFile.copyTo(newDbFile, overwrite = true)
+            } else if (activeDbFile.exists()) {
+                activeDbFile.copyTo(newDbFile, overwrite = true)
+            }
+
+            activeDbFile = newDbFile
+            connection = openConnection(newDbFile)
+            createTables()
+
+            val oldPrefix = oldDownloadsRoot.absolutePath
+            val newPrefix = newDownloadsRoot.absolutePath
+            if (oldPrefix != newPrefix) {
+                connection.prepareStatement(
+                    "UPDATE downloaded_chapters SET directoryPath = REPLACE(directoryPath, ?, ?) WHERE directoryPath LIKE ?"
+                ).use { ps ->
+                    ps.setString(1, oldPrefix)
+                    ps.setString(2, newPrefix)
+                    ps.setString(3, "$oldPrefix%")
+                    ps.executeUpdate()
+                }
+                connection.prepareStatement(
+                    "UPDATE library_manga SET localCoverPath = REPLACE(localCoverPath, ?, ?) WHERE localCoverPath LIKE ?"
+                ).use { ps ->
+                    ps.setString(1, oldPrefix)
+                    ps.setString(2, newPrefix)
+                    ps.setString(3, "$oldPrefix%")
+                    ps.executeUpdate()
+                }
+            }
+        }
+        libraryChanges.tryEmit(Unit)
+        progressChanges.tryEmit(Unit)
+        downloadChanges.tryEmit(Unit)
+        Unit
     }
 
     private fun <T> observeWithTrigger(trigger: MutableSharedFlow<Unit>, query: () -> T): Flow<T> = flow {
