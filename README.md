@@ -50,35 +50,3 @@
 | **FreeWebNovel** | EN | Английские веб-новеллы |
 | **NovelBin** | EN | Английские ранобэ |
 
----
-
-## Сборка и запуск локально
-
-Требуется JDK 17:
-
-```powershell
-# Запуск приложения
-.\gradlew.bat run
-
-# Запуск тестов
-.\gradlew.bat test
-
-# Сборка портативной папки Windows (со встроенной JRE)
-.\gradlew.bat createDistributable
-
-# Сборка установщика Windows (.msi) — требуется WiX Toolset
-.\gradlew.bat packageMsi
-```
-
-## Выпуск обновлений (GitHub Releases)
-
-Приложение автоматически проверяет обновления из репозитория **`SoloMooRe/KomaDrift-PC`** (можно изменить в **Меню → Онлайн-обновления KomaDrift PC**).
-
-- **Через сайт GitHub:** **Actions → Release Windows → Run workflow** → укажите тег (`v1.0.1`), `version_code` (`2`) и описание изменений.
-- **Через Git-тег:**
-  ```bash
-  git tag v1.0.1
-  git push origin v1.0.1
-  ```
-
-GitHub Actions автоматически прогонит тесты, соберёт `KomaDrift-PC-<версия>.msi` и `KomaDrift-PC-Portable-<версия>.zip` и опубликует их в **Releases**, после чего установленное приложение предложит обновиться.
