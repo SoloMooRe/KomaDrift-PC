@@ -89,6 +89,9 @@ class NetworkModule(
             host.contains("com-x.life") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")
             }
+            host.contains("webofcomics.com") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://webofcomics.com/")
+            }
             host.contains("mangapill.com") || host.contains("readdetectiveconan") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangapill.com/")
             }

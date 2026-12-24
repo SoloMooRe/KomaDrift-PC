@@ -85,7 +85,9 @@ import com.mangaflow.app.data.local.LibraryViewMode
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.repository.GroupedLibraryEntry
 import com.mangaflow.app.data.repository.MangaRepository
+import com.mangaflow.app.data.repository.TitleGrouping
 import com.mangaflow.app.ui.components.CategoryPickerSheet
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactSearchBar
@@ -176,16 +178,28 @@ fun LibraryScreen(
         allProgress.filter { it.isRead }.groupBy { it.mangaKey }.mapValues { it.value.size }
     }
 
-    val typeFiltered = remember(libraryItems, selectedType, onlyDownloaded, downloadsByManga) {
-        libraryItems.filter { item ->
+    // Deduplicate entries across sites by normalized original title into a single card!
+    val groupedLibrary = remember(libraryItems) {
+        TitleGrouping.deduplicateLibraryEntries(libraryItems)
+    }
+
+    fun groupDownloadCount(group: GroupedLibraryEntry): Int =
+        group.allKeys.sumOf { downloadsByManga[it] ?: 0 }
+
+    fun groupReadCount(group: GroupedLibraryEntry): Int =
+        group.allKeys.sumOf { readCountByManga[it] ?: 0 }
+
+    val typeFiltered = remember(groupedLibrary, selectedType, onlyDownloaded, downloadsByManga) {
+        groupedLibrary.filter { group ->
+            val item = group.primary
             (selectedType == null || item.contentType == selectedType) &&
-                (!onlyDownloaded || (downloadsByManga[item.uniqueKey] ?: 0) > 0)
+                (!onlyDownloaded || groupDownloadCount(group) > 0)
         }
     }
 
     val countsByCategory = remember(typeFiltered) {
         LibraryCategory.entries.associateWith { cat ->
-            typeFiltered.count { it.category == cat }
+            typeFiltered.count { it.primary.category == cat }
         }
     }
 
@@ -201,19 +215,30 @@ fun LibraryScreen(
 
     val filtered = remember(typeFiltered, selectedCategory, searchQuery, sortMode) {
         typeFiltered
-            .filter { item ->
+            .filter { group ->
+                val item = group.primary
                 (selectedCategory == null || item.category == selectedCategory) &&
                     (searchQuery.isBlank() || item.title.contains(searchQuery, ignoreCase = true) ||
                         item.altTitle.contains(searchQuery, ignoreCase = true))
             }
             .let { list ->
                 when (sortMode) {
-                    LibrarySort.RECENT -> list.sortedByDescending { maxOf(it.lastReadAt, it.addedAt) }
-                    LibrarySort.TITLE_ASC -> list.sortedBy { it.title.lowercase() }
-                    LibrarySort.TITLE_DESC -> list.sortedByDescending { it.title.lowercase() }
-                    LibrarySort.ADDED -> list.sortedByDescending { it.addedAt }
+                    LibrarySort.RECENT -> list.sortedByDescending { maxOf(it.primary.lastReadAt, it.primary.addedAt) }
+                    LibrarySort.TITLE_ASC -> list.sortedBy { it.primary.title.lowercase() }
+                    LibrarySort.TITLE_DESC -> list.sortedByDescending { it.primary.title.lowercase() }
+                    LibrarySort.ADDED -> list.sortedByDescending { it.primary.addedAt }
                 }
             }
+    }
+
+    fun openGroupedLibraryItem(group: GroupedLibraryEntry) {
+        val mangaItems = group.members.map { it.toMangaItem() }
+        val primaryItem = group.primary.toMangaItem().copy(groupedSources = mangaItems)
+        repository.cacheManga(primaryItem)
+        if (mangaItems.size > 1) {
+            repository.registerGroupedAlternatives(mangaItems)
+        }
+        onOpenManga(group.primary.uniqueKey)
     }
 
     Row(
@@ -579,16 +604,20 @@ fun LibraryScreen(
                             contentPadding = PaddingValues(end = 10.dp, top = 4.dp, bottom = 8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            itemsIndexed(filtered, key = { _, it -> it.uniqueKey }) { idx, entity ->
+                            itemsIndexed(filtered, key = { _, it -> it.primary.uniqueKey }) { idx, group ->
+                                val entity = group.primary
+                                val sourceLabel = if (group.distinctSourceCount > 1) {
+                                    "${entity.sourceName} +${group.distinctSourceCount - 1}"
+                                } else {
+                                    entity.sourceName
+                                }
                                 LibraryListRow(
                                     entity = entity,
+                                    sourceLabel = sourceLabel,
                                     showCategoryBadge = selectedCategory == null,
-                                    readCount = readCountByManga[entity.uniqueKey] ?: 0,
-                                    downloadedCount = downloadsByManga[entity.uniqueKey] ?: 0,
-                                    onClick = {
-                                        repository.cacheManga(entity.toMangaItem())
-                                        onOpenManga(entity.uniqueKey)
-                                    },
+                                    readCount = groupReadCount(group),
+                                    downloadedCount = groupDownloadCount(group),
+                                    onClick = { openGroupedLibraryItem(group) },
                                     onEditCategory = { categoryEditTarget = entity }
                                 )
                                 if (idx < filtered.lastIndex) {
@@ -623,28 +652,28 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(filtered, key = { it.uniqueKey }) { entity ->
+                        items(filtered, key = { it.primary.uniqueKey }) { group ->
+                            val entity = group.primary
                             val langBadge = MangaLanguage.entries.firstOrNull { it.code == entity.languageCode }?.badge ?: "RU"
+                            val sourceBadge = if (group.distinctSourceCount > 1) {
+                                "${entity.sourceName} +${group.distinctSourceCount - 1}"
+                            } else {
+                                entity.sourceName
+                            }
                             Box(
                                 modifier = Modifier.combinedClickable(
-                                    onClick = {
-                                        repository.cacheManga(entity.toMangaItem())
-                                        onOpenManga(entity.uniqueKey)
-                                    },
+                                    onClick = { openGroupedLibraryItem(group) },
                                     onLongClick = { categoryEditTarget = entity }
                                 )
                             ) {
                                 MangaGridCard(
                                     title = entity.title,
                                     coverUrl = entity.localCoverPath?.takeIf { it.isNotBlank() } ?: entity.coverUrl,
-                                    sourceBadge = entity.sourceName,
+                                    sourceBadge = sourceBadge,
                                     langBadge = langBadge,
                                     categoryBadge = entity.category.labelRu,
-                                    downloadedCount = downloadsByManga[entity.uniqueKey] ?: 0,
-                                    onClick = {
-                                        repository.cacheManga(entity.toMangaItem())
-                                        onOpenManga(entity.uniqueKey)
-                                    },
+                                    downloadedCount = groupDownloadCount(group),
+                                    onClick = { openGroupedLibraryItem(group) },
                                     onEditCategoryClick = { categoryEditTarget = entity }
                                 )
                             }
@@ -935,6 +964,7 @@ private fun SidebarViewModeRow(
 @Composable
 private fun LibraryListRow(
     entity: LibraryMangaEntity,
+    sourceLabel: String = entity.sourceName,
     showCategoryBadge: Boolean,
     readCount: Int,
     downloadedCount: Int,
@@ -1005,7 +1035,7 @@ private fun LibraryListRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SmallBadge(
-                    text = entity.sourceName,
+                    text = sourceLabel,
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )

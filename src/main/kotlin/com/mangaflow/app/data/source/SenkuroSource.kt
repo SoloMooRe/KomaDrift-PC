@@ -118,18 +118,18 @@ class SenkuroSource(
             "offset" to offset
         )
 
-        val mappedTypes = filter.types.mapNotNull { t ->
-            when (t) {
-                MangaTypeFilter.MANGA -> "MANGA"
-                MangaTypeFilter.MANHWA -> "MANHWA"
-                MangaTypeFilter.MANHUA -> "MANHUA"
-                MangaTypeFilter.COMICS -> "COMICS"
-                MangaTypeFilter.OEL -> "OEL_MANGA"
-                MangaTypeFilter.RUMANGA -> "RU_MANGA"
-            }
+        fun mapType(t: MangaTypeFilter): String = when (t) {
+            MangaTypeFilter.MANGA -> "MANGA"
+            MangaTypeFilter.MANHWA -> "MANHWA"
+            MangaTypeFilter.MANHUA -> "MANHUA"
+            MangaTypeFilter.COMICS -> "COMICS"
+            MangaTypeFilter.OEL -> "OEL_MANGA"
+            MangaTypeFilter.RUMANGA -> "RU_MANGA"
         }
-        if (mappedTypes.isNotEmpty()) {
-            variables["type"] = mapOf("include" to mappedTypes, "exclude" to emptyList<String>())
+        val mappedIncludeTypes = filter.types.map(::mapType)
+        val mappedExcludeTypes = filter.excludedTypes.map(::mapType)
+        if (mappedIncludeTypes.isNotEmpty() || mappedExcludeTypes.isNotEmpty()) {
+            variables["type"] = mapOf("include" to mappedIncludeTypes, "exclude" to mappedExcludeTypes)
         }
 
         val data = executeGraphQL(

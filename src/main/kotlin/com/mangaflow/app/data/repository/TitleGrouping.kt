@@ -162,6 +162,88 @@ object TitleGrouping {
             score
         } ?: members.first()
     }
+
+    /**
+     * Merges library entries sharing the same normalized original title across different sites
+     * into a single unified card so there are never duplicate entries for the same work.
+     */
+    fun deduplicateLibraryEntries(entries: List<LibraryMangaEntity>): List<GroupedLibraryEntry> {
+        val active = entries.filter { it.inLibrary }
+        if (active.size <= 1) return active.map { GroupedLibraryEntry(it, listOf(it)) }
+
+        val n = active.size
+        val parent = IntArray(n) { it }
+        fun find(x: Int): Int {
+            var cur = x
+            while (parent[cur] != cur) {
+                parent[cur] = parent[parent[cur]]
+                cur = parent[cur]
+            }
+            return cur
+        }
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) {
+                if (ra < rb) parent[rb] = ra else parent[ra] = rb
+            }
+        }
+
+        val keyToFirstIdx = HashMap<String, Int>()
+        for (i in 0 until n) {
+            val keys = extractKeys(active[i].toMangaItem())
+            for (k in keys) {
+                val prev = keyToFirstIdx[k]
+                if (prev != null) {
+                    union(prev, i)
+                } else {
+                    keyToFirstIdx[k] = i
+                }
+            }
+        }
+
+        val clusters = LinkedHashMap<Int, MutableList<LibraryMangaEntity>>()
+        for (i in 0 until n) {
+            clusters.getOrPut(find(i)) { mutableListOf() }.add(active[i])
+        }
+
+        return clusters.values.map { members ->
+            val primary = members.maxByOrNull { e ->
+                var score = 0
+                if (e.lastReadAt > 0L) score += 8
+                if (e.localCoverPath?.isNotBlank() == true) score += 4
+                if (e.coverUrl.isNotBlank()) score += 3
+                if (e.title.any { it in '\u0400'..'\u04FF' }) score += 2
+                if (e.altTitle.isNotBlank()) score += 1
+                score
+            } ?: members.first()
+
+            val mergedAlt = primary.altTitle.ifBlank {
+                members.firstNotNullOfOrNull { it.altTitle.takeIf(String::isNotBlank) }.orEmpty()
+            }
+            val mergedCover = primary.coverUrl.ifBlank {
+                members.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty()
+            }
+            val latestRead = members.maxByOrNull { it.lastReadAt }
+            val mergedPrimary = primary.copy(
+                altTitle = mergedAlt,
+                coverUrl = mergedCover,
+                addedAt = members.minOf { it.addedAt },
+                lastReadAt = maxOf(primary.lastReadAt, latestRead?.lastReadAt ?: 0L),
+                lastReadChapterId = primary.lastReadChapterId ?: latestRead?.lastReadChapterId,
+                lastReadChapterTitle = primary.lastReadChapterTitle ?: latestRead?.lastReadChapterTitle
+            )
+            GroupedLibraryEntry(primary = mergedPrimary, members = members)
+        }
+    }
+}
+
+data class GroupedLibraryEntry(
+    val primary: LibraryMangaEntity,
+    val members: List<LibraryMangaEntity>
+) {
+    val allKeys: Set<String> get() = members.map { it.uniqueKey }.toSet()
+    val distinctSourceCount: Int get() = members.map { it.sourceId }.distinct().size
 }
 
 /**
@@ -169,8 +251,8 @@ object TitleGrouping {
  * by exact uniqueKey OR normalized original/alternative title across different sites.
  */
 class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
-    private val byUniqueKey = HashMap<String, LibraryCategory>()
-    private val byTitleKey = HashMap<String, LibraryCategory>()
+    private val byUniqueKey = HashMap<String, LibraryMangaEntity>()
+    private val byTitleKey = HashMap<String, LibraryMangaEntity>()
 
     init {
         val priority = mapOf(
@@ -179,22 +261,23 @@ class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
             LibraryCategory.PLANNED to 2,
             LibraryCategory.DROPPED to 1
         )
-        fun putWithPriority(map: HashMap<String, LibraryCategory>, key: String, cat: LibraryCategory) {
+        fun putWithPriority(map: HashMap<String, LibraryMangaEntity>, key: String, entity: LibraryMangaEntity) {
             val prev = map[key]
-            if (prev == null || (priority[cat] ?: 0) > (priority[prev] ?: 0)) {
-                map[key] = cat
+            val prevP = prev?.let { priority[it.category] ?: 0 } ?: -1
+            val nextP = priority[entity.category] ?: 0
+            if (prev == null || nextP > prevP || (nextP == prevP && entity.lastReadAt > prev.lastReadAt)) {
+                map[key] = entity
             }
         }
 
         libraryEntries.filter { it.inLibrary }.forEach { entity ->
-            val cat = entity.category
-            byUniqueKey[entity.uniqueKey] = cat
+            byUniqueKey[entity.uniqueKey] = entity
             val keys = TitleGrouping.extractKeys(entity.toMangaItem())
-            keys.forEach { k -> putWithPriority(byTitleKey, k, cat) }
+            keys.forEach { k -> putWithPriority(byTitleKey, k, entity) }
         }
     }
 
-    fun findCategory(item: MangaItem): LibraryCategory? {
+    fun findMatchingEntity(item: MangaItem): LibraryMangaEntity? {
         byUniqueKey[item.uniqueKey]?.let { return it }
         item.groupedSources.forEach { member ->
             byUniqueKey[member.uniqueKey]?.let { return it }
@@ -209,4 +292,6 @@ class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
         }
         return null
     }
+
+    fun findCategory(item: MangaItem): LibraryCategory? = findMatchingEntity(item)?.category
 }

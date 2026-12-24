@@ -92,6 +92,7 @@ data class DownloadedChapterEntity(
 interface LibraryDao {
     fun observeLibrary(): Flow<List<LibraryMangaEntity>>
     fun observeManga(uniqueKey: String): Flow<LibraryMangaEntity?>
+    suspend fun getAllInLibrary(): List<LibraryMangaEntity>
     suspend fun getManga(uniqueKey: String): LibraryMangaEntity?
     suspend fun upsert(entity: LibraryMangaEntity)
     suspend fun updateCategory(uniqueKey: String, categoryKey: String)
@@ -355,6 +356,20 @@ class MangaDatabase private constructor(initialDbFile: File) {
                 ps.executeQuery().use { rs ->
                     if (rs.next()) rs.toLibraryEntity() else null
                 }
+            }
+        }
+
+        override suspend fun getAllInLibrary(): List<LibraryMangaEntity> = withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                val list = mutableListOf<LibraryMangaEntity>()
+                connection.prepareStatement(
+                    "SELECT * FROM library_manga WHERE inLibrary = 1 ORDER BY CASE WHEN lastReadAt > addedAt THEN lastReadAt ELSE addedAt END DESC"
+                ).use { ps ->
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) list.add(rs.toLibraryEntity())
+                    }
+                }
+                list
             }
         }
 

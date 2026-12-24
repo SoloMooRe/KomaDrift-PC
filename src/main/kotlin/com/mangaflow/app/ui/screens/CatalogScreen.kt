@@ -30,10 +30,12 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +79,7 @@ import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaGridCard
 import com.mangaflow.app.ui.components.SourcesPickerSheet
+import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -538,20 +542,25 @@ fun CatalogScreen(
 
     if (showFilterSheet) {
         var draftTypes by remember(showFilterSheet) { mutableStateOf(catalogFilter.types) }
+        var draftExcludedTypes by remember(showFilterSheet) { mutableStateOf(catalogFilter.excludedTypes) }
         var draftGenres by remember(showFilterSheet) { mutableStateOf(catalogFilter.genres) }
+        var draftExcludedGenres by remember(showFilterSheet) { mutableStateOf(catalogFilter.excludedGenres) }
+
+        val hasAnyDraft = draftTypes.isNotEmpty() || draftExcludedTypes.isNotEmpty() ||
+            draftGenres.isNotEmpty() || draftExcludedGenres.isNotEmpty()
 
         Dialog(onDismissRequest = { showFilterSheet = false }) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
-                modifier = Modifier.widthIn(min = 460.dp, max = 640.dp)
+                modifier = Modifier.widthIn(min = 480.dp, max = 660.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -560,11 +569,13 @@ fun CatalogScreen(
                     ) {
                         Text("Настройки и фильтры", style = MaterialTheme.typography.titleMedium)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (draftTypes.isNotEmpty() || draftGenres.isNotEmpty()) {
+                            if (hasAnyDraft) {
                                 TextButton(
                                     onClick = {
                                         draftTypes = emptySet()
+                                        draftExcludedTypes = emptySet()
                                         draftGenres = emptySet()
+                                        draftExcludedGenres = emptySet()
                                     }
                                 ) {
                                     Text("Сбросить", fontSize = 12.5.sp)
@@ -575,6 +586,12 @@ fun CatalogScreen(
                             }
                         }
                     }
+
+                    Text(
+                        text = "1 клик — искать (зелёный) • 2 клик — исключить (красный) • 3 клик — сброс",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
@@ -587,18 +604,35 @@ fun CatalogScreen(
                     ) {
                         if (contentType == ContentType.MANGA) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Тип манги", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Тип", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     MangaTypeFilter.entries.forEach { type ->
-                                        val selected = type in draftTypes
-                                        CompactChip(
+                                        val state = when {
+                                            type in draftTypes -> TriFilterState.INCLUDE
+                                            type in draftExcludedTypes -> TriFilterState.EXCLUDE
+                                            else -> TriFilterState.NEUTRAL
+                                        }
+                                        TriStateFilterChip(
                                             label = type.labelRu,
-                                            selected = selected,
+                                            state = state,
                                             onClick = {
-                                                draftTypes = if (selected) draftTypes - type else draftTypes + type
+                                                when (state) {
+                                                    TriFilterState.NEUTRAL -> {
+                                                        draftTypes = draftTypes + type
+                                                        draftExcludedTypes = draftExcludedTypes - type
+                                                    }
+                                                    TriFilterState.INCLUDE -> {
+                                                        draftTypes = draftTypes - type
+                                                        draftExcludedTypes = draftExcludedTypes + type
+                                                    }
+                                                    TriFilterState.EXCLUDE -> {
+                                                        draftTypes = draftTypes - type
+                                                        draftExcludedTypes = draftExcludedTypes - type
+                                                    }
+                                                }
                                             }
                                         )
                                     }
@@ -613,12 +647,29 @@ fun CatalogScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 MangaGenreFilter.entries.forEach { genre ->
-                                    val selected = genre in draftGenres
-                                    CompactChip(
+                                    val state = when {
+                                        genre in draftGenres -> TriFilterState.INCLUDE
+                                        genre in draftExcludedGenres -> TriFilterState.EXCLUDE
+                                        else -> TriFilterState.NEUTRAL
+                                    }
+                                    TriStateFilterChip(
                                         label = genre.labelRu,
-                                        selected = selected,
+                                        state = state,
                                         onClick = {
-                                            draftGenres = if (selected) draftGenres - genre else draftGenres + genre
+                                            when (state) {
+                                                TriFilterState.NEUTRAL -> {
+                                                    draftGenres = draftGenres + genre
+                                                    draftExcludedGenres = draftExcludedGenres - genre
+                                                }
+                                                TriFilterState.INCLUDE -> {
+                                                    draftGenres = draftGenres - genre
+                                                    draftExcludedGenres = draftExcludedGenres + genre
+                                                }
+                                                TriFilterState.EXCLUDE -> {
+                                                    draftGenres = draftGenres - genre
+                                                    draftExcludedGenres = draftExcludedGenres - genre
+                                                }
+                                            }
                                         }
                                     )
                                 }
@@ -655,7 +706,9 @@ fun CatalogScreen(
                         OutlinedButton(
                             onClick = {
                                 draftTypes = emptySet()
+                                draftExcludedTypes = emptySet()
                                 draftGenres = emptySet()
+                                draftExcludedGenres = emptySet()
                                 catalogFilter = CatalogFilter()
                                 repository.clearCatalogCache(contentType)
                                 showFilterSheet = false
@@ -666,7 +719,12 @@ fun CatalogScreen(
                         }
                         Button(
                             onClick = {
-                                val nextFilter = CatalogFilter(types = draftTypes, genres = draftGenres)
+                                val nextFilter = CatalogFilter(
+                                    types = draftTypes,
+                                    excludedTypes = draftExcludedTypes,
+                                    genres = draftGenres,
+                                    excludedGenres = draftExcludedGenres
+                                )
                                 val changed = nextFilter != catalogFilter
                                 catalogFilter = nextFilter
                                 showFilterSheet = false
@@ -682,6 +740,74 @@ fun CatalogScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private enum class TriFilterState {
+    NEUTRAL,
+    INCLUDE,
+    EXCLUDE
+}
+
+@Composable
+private fun TriStateFilterChip(
+    label: String,
+    state: TriFilterState,
+    onClick: () -> Unit
+) {
+    val includeGreen = MintSuccess
+    val excludeRed = Color(0xFFFF4D67)
+    val bg = when (state) {
+        TriFilterState.INCLUDE -> includeGreen.copy(alpha = 0.22f)
+        TriFilterState.EXCLUDE -> excludeRed.copy(alpha = 0.22f)
+        TriFilterState.NEUTRAL -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val fg = when (state) {
+        TriFilterState.INCLUDE -> includeGreen
+        TriFilterState.EXCLUDE -> excludeRed
+        TriFilterState.NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val border = when (state) {
+        TriFilterState.INCLUDE -> includeGreen.copy(alpha = 0.78f)
+        TriFilterState.EXCLUDE -> excludeRed.copy(alpha = 0.80f)
+        TriFilterState.NEUTRAL -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    }
+
+    Surface(
+        color = bg,
+        contentColor = fg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            when (state) {
+                TriFilterState.INCLUDE -> Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Включить",
+                    modifier = Modifier.size(14.dp)
+                )
+                TriFilterState.EXCLUDE -> Icon(
+                    imageVector = Icons.Rounded.Remove,
+                    contentDescription = "Исключить",
+                    modifier = Modifier.size(14.dp)
+                )
+                TriFilterState.NEUTRAL -> Unit
+            }
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (state != TriFilterState.NEUTRAL) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
         }
     }
 }

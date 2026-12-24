@@ -56,10 +56,14 @@ enum class MangaGenreFilter(val key: String, val labelRu: String) {
 
 data class CatalogFilter(
     val types: Set<MangaTypeFilter> = emptySet(),
-    val genres: Set<MangaGenreFilter> = emptySet()
+    val excludedTypes: Set<MangaTypeFilter> = emptySet(),
+    val genres: Set<MangaGenreFilter> = emptySet(),
+    val excludedGenres: Set<MangaGenreFilter> = emptySet()
 ) {
-    val isEmpty: Boolean get() = types.isEmpty() && genres.isEmpty()
-    val activeCount: Int get() = types.size + genres.size
+    val isEmpty: Boolean
+        get() = types.isEmpty() && excludedTypes.isEmpty() && genres.isEmpty() && excludedGenres.isEmpty()
+    val activeCount: Int
+        get() = types.size + excludedTypes.size + genres.size + excludedGenres.size
 }
 
 enum class LibraryCategory(val key: String, val labelRu: String) {

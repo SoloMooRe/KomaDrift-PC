@@ -313,7 +313,9 @@ fun MangaDetailsScreen(
 
             details != null -> {
                 val d = details!!
-                val inLib = libraryEntity?.inLibrary == true
+                val effectiveLibEntity = libraryEntity?.takeIf { it.inLibrary }
+                    ?: libraryStatusIndex.findMatchingEntity(d.manga)
+                val inLib = effectiveLibEntity?.inLibrary == true
 
                 Box(
                     modifier = Modifier
@@ -403,11 +405,11 @@ fun MangaDetailsScreen(
                                             Text(
                                                 text = when {
                                                     firstChapterPaidStatic || (paidChaptersCount == totalCh && totalCh > 0) ->
-                                                        "На ${d.manga.sourceName} главы платные (включая первую — скорее всего, остальные тоже платные)."
+                                                        "На ${d.manga.sourceName} главы платные."
                                                     firstChapterProbedPaid ->
-                                                        "Первая глава на ${d.manga.sourceName} платная или закрыта (скорее всего, остальные главы тоже недоступны без оплаты/входа)."
+                                                        "Первая глава на ${d.manga.sourceName} платная или закрыта."
                                                     else ->
-                                                        "Часть глав на ${d.manga.sourceName} платная ($paidChaptersCount из $totalCh отмечены замком)."
+                                                        "Часть глав на ${d.manga.sourceName} платная."
                                                 },
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -488,16 +490,7 @@ fun MangaDetailsScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    val syncedFromOtherSite = if (!inLib) libraryStatusIndex.findCategory(d.manga) else null
-                                    if (syncedFromOtherSite != null) {
-                                        Spacer(Modifier.height(6.dp))
-                                        SmallBadge(
-                                            text = "В библиотеке (другой сайт): ${syncedFromOtherSite.labelRu}",
-                                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                            contentColor = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    val lastChTitle = libraryEntity?.lastReadChapterTitle
+                                    val lastChTitle = effectiveLibEntity?.lastReadChapterTitle ?: libraryEntity?.lastReadChapterTitle
                                     if (!lastChTitle.isNullOrBlank()) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
@@ -524,7 +517,7 @@ fun MangaDetailsScreen(
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = if (inLib) libraryEntity!!.category.labelRu else "В библиотеку",
+                                                text = if (inLib) effectiveLibEntity!!.category.labelRu else "В библиотеку",
                                                 fontSize = 13.sp
                                             )
                                         }
@@ -866,10 +859,16 @@ fun MangaDetailsScreen(
     }
 
     if (showCategorySheet && details != null) {
+        val syncedTarget = libraryEntity?.takeIf { it.inLibrary }
+            ?: libraryStatusIndex.findMatchingEntity(details!!.manga)
         CategoryPickerSheet(
-            currentCategory = libraryEntity?.takeIf { it.inLibrary }?.category,
+            currentCategory = syncedTarget?.category,
             onSelectCategory = { cat -> scope.launch { repository.saveToLibrary(details!!, cat) } },
-            onRemove = { scope.launch { repository.removeFromLibrary(activeMangaKey) } },
+            onRemove = {
+                scope.launch {
+                    repository.removeFromLibrary(syncedTarget?.uniqueKey ?: activeMangaKey)
+                }
+            },
             onDismiss = { showCategorySheet = false }
         )
     }

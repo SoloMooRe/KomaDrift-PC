@@ -491,7 +491,32 @@ class MangaRepository(
         details: MangaDetails,
         category: LibraryCategory
     ) {
-        val existing = libraryDao.getManga(details.manga.uniqueKey)
+        val allInLib = libraryDao.getAllInLibrary()
+        val existingExact = libraryDao.getManga(details.manga.uniqueKey)
+        val matchedByTitle = allInLib.filter {
+            it.uniqueKey == details.manga.uniqueKey || TitleGrouping.titlesMatch(it.toMangaItem(), details.manga)
+        }
+
+        // Prevent duplicate cards across sites: if this title already exists in Library under another site,
+        // update the existing canonical entry's status (and sync any older duplicates) instead of creating a second card!
+        if (matchedByTitle.isNotEmpty() && (existingExact == null || !existingExact.inLibrary)) {
+            val primary = matchedByTitle.first()
+            libraryDao.upsert(
+                primary.copy(
+                    categoryKey = category.key,
+                    inLibrary = true,
+                    altTitle = primary.altTitle.ifBlank { details.manga.altTitle },
+                    coverUrl = primary.coverUrl.ifBlank { details.manga.coverUrl },
+                    description = primary.description.ifBlank { details.description },
+                    author = primary.author.ifBlank { details.author }
+                )
+            )
+            matchedByTitle.drop(1).forEach { dup ->
+                libraryDao.updateCategory(dup.uniqueKey, category.key)
+            }
+            return
+        }
+
         libraryDao.upsert(
             LibraryMangaEntity(
                 uniqueKey = details.manga.uniqueKey,
@@ -501,7 +526,7 @@ class MangaRepository(
                 title = details.manga.title,
                 altTitle = details.manga.altTitle,
                 coverUrl = details.manga.coverUrl,
-                localCoverPath = existing?.localCoverPath,
+                localCoverPath = existingExact?.localCoverPath,
                 languageCode = details.manga.language.code,
                 contentTypeKey = details.manga.contentType.key,
                 categoryKey = category.key,
@@ -511,20 +536,37 @@ class MangaRepository(
                 genresCsv = details.genres.joinToString(","),
                 extraRef = details.manga.extraRef,
                 inLibrary = true,
-                addedAt = existing?.addedAt ?: System.currentTimeMillis(),
-                lastReadAt = existing?.lastReadAt ?: 0L,
-                lastReadChapterId = existing?.lastReadChapterId,
-                lastReadChapterTitle = existing?.lastReadChapterTitle
+                addedAt = existingExact?.addedAt ?: System.currentTimeMillis(),
+                lastReadAt = existingExact?.lastReadAt ?: 0L,
+                lastReadChapterId = existingExact?.lastReadChapterId,
+                lastReadChapterTitle = existingExact?.lastReadChapterTitle
             )
         )
+        matchedByTitle.filter { it.uniqueKey != details.manga.uniqueKey }.forEach { dup ->
+            libraryDao.updateCategory(dup.uniqueKey, category.key)
+        }
     }
 
     suspend fun updateCategory(uniqueKey: String, category: LibraryCategory) {
+        val anchor = libraryDao.getManga(uniqueKey)
         libraryDao.updateCategory(uniqueKey, category.key)
+        if (anchor != null) {
+            val anchorItem = anchor.toMangaItem()
+            libraryDao.getAllInLibrary()
+                .filter { it.uniqueKey != uniqueKey && TitleGrouping.titlesMatch(it.toMangaItem(), anchorItem) }
+                .forEach { dup -> libraryDao.updateCategory(dup.uniqueKey, category.key) }
+        }
     }
 
     suspend fun removeFromLibrary(uniqueKey: String) {
+        val anchor = libraryDao.getManga(uniqueKey)
         libraryDao.removeFromLibrary(uniqueKey)
+        if (anchor != null) {
+            val anchorItem = anchor.toMangaItem()
+            libraryDao.getAllInLibrary()
+                .filter { it.uniqueKey != uniqueKey && TitleGrouping.titlesMatch(it.toMangaItem(), anchorItem) }
+                .forEach { dup -> libraryDao.removeFromLibrary(dup.uniqueKey) }
+        }
     }
 
     suspend fun importLibraryEntries(
@@ -535,21 +577,28 @@ class MangaRepository(
         var added = 0
         var updated = 0
         var skipped = 0
+        val existingInLib = libraryDao.getAllInLibrary().toMutableList()
+        var statusIndex = LibraryStatusIndex(existingInLib)
+
         for (entry in entries) {
-            val existing = libraryDao.getManga(entry.uniqueKey)
-            if (existing == null || !existing.inLibrary) {
-                libraryDao.upsert(
-                    entry.copy(
-                        inLibrary = true,
-                        localCoverPath = existing?.localCoverPath,
-                        lastReadAt = existing?.lastReadAt ?: 0L,
-                        lastReadChapterId = existing?.lastReadChapterId,
-                        lastReadChapterTitle = existing?.lastReadChapterTitle ?: entry.lastReadChapterTitle
-                    )
+            val existingExact = libraryDao.getManga(entry.uniqueKey)
+            val existingMatched = existingExact?.takeIf { it.inLibrary }
+                ?: statusIndex.findMatchingEntity(entry.toMangaItem())
+
+            if (existingMatched == null) {
+                val inserted = entry.copy(
+                    inLibrary = true,
+                    localCoverPath = existingExact?.localCoverPath,
+                    lastReadAt = existingExact?.lastReadAt ?: 0L,
+                    lastReadChapterId = existingExact?.lastReadChapterId,
+                    lastReadChapterTitle = existingExact?.lastReadChapterTitle ?: entry.lastReadChapterTitle
                 )
+                libraryDao.upsert(inserted)
+                existingInLib.add(inserted)
+                statusIndex = LibraryStatusIndex(existingInLib)
                 added++
-            } else if (overwriteExistingCategory && existing.categoryKey != entry.categoryKey) {
-                libraryDao.updateCategory(entry.uniqueKey, entry.categoryKey)
+            } else if (overwriteExistingCategory && existingMatched.categoryKey != entry.categoryKey) {
+                libraryDao.updateCategory(existingMatched.uniqueKey, entry.categoryKey)
                 updated++
             } else {
                 skipped++

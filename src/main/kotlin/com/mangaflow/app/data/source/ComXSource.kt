@@ -24,7 +24,7 @@ import java.net.URLEncoder
 /**
  * Com-X (https://com-x.life) manga & comics source.
  * Uses standard HTML/DLE endpoints + user cookies (if the site activates a browser check,
- * users can sign in / import browser cookies from Accounts -> Com-X).
+ * users can sign in via Accounts -> Com-X).
  */
 class ComXSource(
     private val client: OkHttpClient
@@ -66,15 +66,18 @@ class ComXSource(
         client.newCall(builder.build()).execute().use { resp ->
             val finalUrl = resp.request.url.toString()
             val html = resp.body?.string().orEmpty()
-            if (finalUrl.contains("/_c?") || html.contains("name=\"robots\" content=\"noindex,nofollow\"") && html.length < 30000 && !html.contains("dle-content")) {
+            if (finalUrl.contains("/_c?") || (html.contains("name=\"robots\" content=\"noindex,nofollow\"") && html.length < 30000 && !html.contains("dle-content"))) {
                 throw IOException(
                     "Com-X требует проверку браузера. Откройте Меню → Аккаунты → Com-X → Войти, чтобы пройти проверку в окне браузера."
                 )
             }
+            if (resp.code == 403) {
+                throw IOException("Com-X: доступ ограничен (HTTP 403). Попробуйте войти через Меню → Аккаунты → Com-X.")
+            }
             if (!resp.isSuccessful) {
                 throw IOException("Com-X HTTP ${resp.code}")
             }
-            Jsoup.parse(html, info.baseUrl)
+            Jsoup.parse(html, finalUrl)
         }
     }
 
@@ -117,8 +120,8 @@ class ComXSource(
     }
 
     private fun parseCatalogDocument(doc: Document): List<MangaItem> {
-        return doc.select("#dle-content > .readed").mapNotNull { el ->
-            val link = el.selectFirst(".readed__title > a") ?: return@mapNotNull null
+        return doc.select("#dle-content > .readed, .readed").mapNotNull { el ->
+            val link = el.selectFirst(".readed__title > a, .readed__title a") ?: return@mapNotNull null
             val href = link.attr("href").trim()
             val path = href.removePrefix(info.baseUrl)
             if (path.isBlank()) return@mapNotNull null
@@ -142,14 +145,14 @@ class ComXSource(
                 language = MangaLanguage.RU,
                 contentType = ContentType.MANGA
             )
-        }
+        }.distinctBy { it.id }
     }
 
     override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
         val url = if (manga.id.startsWith("http")) manga.id else "${info.baseUrl}/${manga.id.trimStart('/')}"
         val doc = fetchDocument(url)
 
-        val title = doc.selectFirst("header.page__header h1")?.text()?.trim().orEmpty().ifBlank { manga.title }
+        val title = doc.selectFirst("header.page__header h1, h1")?.text()?.trim().orEmpty().ifBlank { manga.title }
         val origTitle = doc.selectFirst(".page__title-original")?.text()?.trim().orEmpty().ifBlank { manga.altTitle }
         val posterImg = doc.selectFirst("div.page__poster img")
         val cover = posterImg?.absUrl("data-src")?.takeIf { it.isNotBlank() }
@@ -181,40 +184,77 @@ class ComXSource(
     }
 
     private fun parseChapters(doc: Document, mangaId: String): List<ChapterItem> {
-        val script = doc.selectFirst("script:containsData(window.__DATA__)")?.data() ?: return emptyList()
-        val jsonRaw = script
-            .substringAfter("window.__DATA__ = ")
-            .substringBefore("window.")
-            .substringBeforeLast(";")
-            .trim()
-        if (!jsonRaw.startsWith("{")) return emptyList()
+        if (doc.selectFirst(".message-info__content:contains(не имеют доступа)") != null) {
+            throw IOException("Com-X: требуется вход в аккаунт для просмотра глав (Меню → Аккаунты → Com-X).")
+        }
 
-        val root = JsonParser.parseString(jsonRaw).asJsonObject
-        val comicId = root.get("news_id")?.asString.orEmpty()
-        val chaptersArr = root.getAsJsonArray("chapters") ?: return emptyList()
+        // Primary: parse embedded window.__DATA__ JSON using balanced-brace extraction
+        // (avoids breaking on semicolons inside HTML entities like &amp; or extra window.* statements!)
+        val dataScript = doc.select("script")
+            .map { it.data() }
+            .firstOrNull { it.contains("window.__DATA__") }
 
-        return chaptersArr.mapNotNull { el ->
-            if (!el.isJsonObject) return@mapNotNull null
-            val ch = el.asJsonObject
-            val chId = ch.get("id")?.asString.orEmpty()
-            if (chId.isBlank()) return@mapNotNull null
-            val rawName = Parser.unescapeEntities(ch.str("title"), false).replace(Regex("\\s{2,}"), " ").trim()
-            val numVal = ch.get("number")?.takeIf { !it.isJsonNull }?.asDouble ?: 0.0
-            val numStr = if (numVal > 0.0) {
-                if (numVal % 1.0 == 0.0) numVal.toInt().toString() else numVal.toString()
-            } else {
-                Regex("([\\d.]+)").find(rawName)?.groupValues?.getOrNull(1).orEmpty()
+        if (dataScript != null) {
+            val jsonRaw = extractBalancedJsonObject(dataScript, "window.__DATA__")
+            if (jsonRaw != null) {
+                runCatching {
+                    val root = JsonParser.parseString(jsonRaw).asJsonObject
+                    val comicId = root.get("news_id")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                        .ifBlank { Regex("^/?(\\d+)-").find(mangaId.trimStart('/'))?.groupValues?.getOrNull(1).orEmpty() }
+                    val chaptersArr = root.getAsJsonArray("chapters")
+                    if (chaptersArr != null && chaptersArr.size() > 0) {
+                        val parsed = chaptersArr.mapNotNull { el ->
+                            if (!el.isJsonObject) return@mapNotNull null
+                            val ch = el.asJsonObject
+                            val chId = ch.get("id")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                            if (chId.isBlank()) return@mapNotNull null
+                            val rawName = Parser.unescapeEntities(ch.str("title"), false)
+                                .replace(Regex("\\s{2,}"), " ")
+                                .trim()
+                            val numVal = ch.get("number")?.takeIf { !it.isJsonNull }?.asDouble ?: 0.0
+                            val numStr = if (numVal > 0.0) {
+                                if (numVal % 1.0 == 0.0) numVal.toInt().toString() else numVal.toString()
+                            } else {
+                                Regex("(?:Глава|#|№)\\s*([\\d.]+)", RegexOption.IGNORE_CASE)
+                                    .find(rawName)?.groupValues?.getOrNull(1)
+                                    ?: Regex("([\\d.]+)").find(rawName)?.groupValues?.getOrNull(1).orEmpty()
+                            }
+                            val date = ch.str("date")
+                            ChapterItem(
+                                sourceId = info.id,
+                                mangaId = mangaId,
+                                id = "/reader/$comicId/$chId",
+                                title = rawName,
+                                number = numStr,
+                                language = MangaLanguage.RU,
+                                contentType = ContentType.MANGA,
+                                date = date
+                            )
+                        }
+                        if (parsed.isNotEmpty()) return parsed
+                    }
+                }
             }
-            val date = ch.str("date")
+        }
+
+        // Fallback: parse direct HTML chapter links if site rendered them in DOM
+        val seen = HashSet<String>()
+        return doc.select("a[href*=/reader/]").mapNotNull { a ->
+            val href = a.attr("href").trim().removePrefix(info.baseUrl)
+            if (href.isBlank() || !seen.add(href)) return@mapNotNull null
+            val rawName = a.text().replace(Regex("\\s{2,}"), " ").trim()
+            if (rawName.isBlank()) return@mapNotNull null
+            val numStr = Regex("(?:Глава|#|№)\\s*([\\d.]+)", RegexOption.IGNORE_CASE)
+                .find(rawName)?.groupValues?.getOrNull(1)
+                ?: Regex("([\\d.]+)").find(rawName)?.groupValues?.getOrNull(1).orEmpty()
             ChapterItem(
                 sourceId = info.id,
                 mangaId = mangaId,
-                id = "/reader/$comicId/$chId",
+                id = href,
                 title = rawName,
                 number = numStr,
                 language = MangaLanguage.RU,
-                contentType = ContentType.MANGA,
-                date = date
+                contentType = ContentType.MANGA
             )
         }
     }
@@ -225,13 +265,16 @@ class ComXSource(
     override suspend fun getChapterPages(chapter: ChapterItem, preferredServerId: String?): List<PageItem> {
         val url = if (chapter.id.startsWith("http")) chapter.id else "${info.baseUrl}/${chapter.id.trimStart('/')}"
         val doc = fetchDocument(url)
-        val script = doc.selectFirst("script:containsData(window.__DATA__)")?.data()
+        if (doc.html().contains("Выпуск был удален по требованию правообладателя")) {
+            throw IOException("Выпуск удалён по требованию правообладателя на Com-X.")
+        }
+        val dataScript = doc.select("script")
+            .map { it.data() }
+            .firstOrNull { it.contains("window.__DATA__") }
             ?: throw IOException("Не найдены данные страниц Com-X")
-        val jsonRaw = script
-            .substringAfter("window.__DATA__ = ")
-            .substringBefore("window.")
-            .substringBeforeLast(";")
-            .trim()
+
+        val jsonRaw = extractBalancedJsonObject(dataScript, "window.__DATA__")
+            ?: throw IOException("Не удалось разобрать данные страниц Com-X")
 
         val root = JsonParser.parseString(jsonRaw).asJsonObject
         val hostGlobal = root.str("host").ifBlank { "img.com-x.life" }
@@ -250,6 +293,47 @@ class ComXSource(
                 imageUrl = "https://$chosenHost/comix/$path",
                 referer = "${info.baseUrl}/"
             )
+        }
+    }
+
+    companion object {
+        /**
+         * Extracts the balanced `{ ... }` JSON object assigned after [marker] (e.g. `window.__DATA__ = {...};`),
+         * safely handling semicolons/braces inside quoted JSON strings and HTML entities like `&amp;`.
+         */
+        fun extractBalancedJsonObject(script: String, marker: String): String? {
+            val markerIdx = script.indexOf(marker)
+            if (markerIdx < 0) return null
+            val startBrace = script.indexOf('{', markerIdx + marker.length)
+            if (startBrace < 0) return null
+
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in startBrace until script.length) {
+                val c = script[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                return script.substring(startBrace, i + 1)
+                            }
+                        }
+                    }
+                }
+            }
+            return null
         }
     }
 }

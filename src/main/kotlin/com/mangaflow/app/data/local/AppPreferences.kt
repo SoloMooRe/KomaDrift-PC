@@ -31,6 +31,7 @@ private data class PersistedPrefs(
     val ranobeLanguage: String = MangaLanguage.ALL.code,
     val readerMode: String = ReaderMode.VERTICAL.key,
     val v4SenkuroComxMigrated: Boolean = false,
+    val v5WebOfComicsMigrated: Boolean = false,
     val readerDarkTheme: Boolean = true,
     val readerBrightness: Float = 1.0f,
     val readerPageWidthPercent: Int = 72,
@@ -61,6 +62,7 @@ class AppPreferences(
         "remanga",
         "senkuro",
         "comx",
+        "webofcomics",
         "mangabuff",
         "readmanga",
         "seimanga",
@@ -80,7 +82,7 @@ class AppPreferences(
     )
 
     private val allKnownSourceIds = listOf(
-        "mangalib", "hentailib", "slashlib", "remanga", "senkuro", "comx", "mangabuff",
+        "mangalib", "hentailib", "slashlib", "remanga", "senkuro", "comx", "webofcomics", "mangabuff",
         "readmanga", "seimanga", "selfmanga", "mintmanga",
         "mangadex", "weebcentral", "mangapill",
         "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
@@ -95,13 +97,27 @@ class AppPreferences(
         val stored = current.enabledSources?.toMutableSet()
         if (stored == null) {
             val defaults = defaultEnabledMangaSources + defaultEnabledRanobeSources
-            update { it.copy(enabledSources = defaults, v4SenkuroComxMigrated = true) }
+            update { it.copy(enabledSources = defaults, v4SenkuroComxMigrated = true, v5WebOfComicsMigrated = true) }
             return defaults
         }
+        var changed = false
         if (!current.v4SenkuroComxMigrated) {
             stored.add("senkuro")
             stored.add("comx")
-            update { it.copy(enabledSources = stored, v4SenkuroComxMigrated = true) }
+            changed = true
+        }
+        if (!current.v5WebOfComicsMigrated) {
+            stored.add("webofcomics")
+            changed = true
+        }
+        if (changed) {
+            update {
+                it.copy(
+                    enabledSources = stored,
+                    v4SenkuroComxMigrated = true,
+                    v5WebOfComicsMigrated = true
+                )
+            }
         }
         return stored.toSet()
     }

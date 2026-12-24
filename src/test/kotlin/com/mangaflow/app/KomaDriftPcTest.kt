@@ -4,16 +4,20 @@ import com.google.gson.JsonParser
 import com.mangaflow.app.data.local.LibImportSite
 import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.local.MangaLibImporter
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
+import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.model.ReaderMode
 import com.mangaflow.app.data.network.CapturedCookie
 import com.mangaflow.app.data.network.DesktopBrowserAuth
 import com.mangaflow.app.data.repository.LibraryStatusIndex
 import com.mangaflow.app.data.repository.TitleGrouping
+import com.mangaflow.app.data.source.ComXSource
 import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.ui.components.WindowSnapZone
@@ -75,6 +79,7 @@ class KomaDriftPcTest {
         assertTrue("remanga" in ruManga)
         assertTrue("senkuro" in ruManga)
         assertTrue("comx" in ruManga)
+        assertTrue("webofcomics" in ruManga)
         assertTrue("mangabuff" in ruManga)
         assertTrue("readmanga" in ruManga)
         assertTrue("seimanga" in ruManga)
@@ -320,5 +325,61 @@ class KomaDriftPcTest {
         val snapped = applyMagneticEdgeSnap(x = 8, y = 10, width = 1000, height = 700, workArea = wa)
         assertEquals(0, snapped.x)
         assertEquals(0, snapped.y)
+    }
+
+    @Test
+    fun comxBalancedJsonExtractorHandlesHtmlEntitiesAndTrailingScripts() {
+        val script = """
+            var x = 1;
+            window.__DATA__ = {"news_id":11082,"chapters":[{"id":5,"title":"Глава 1 &amp; Пролог; window.test","number":1,"date":"01.01.2026"}]};
+            window.__XFILTER__ = {"other": true};
+        """.trimIndent()
+        val extracted = ComXSource.extractBalancedJsonObject(script, "window.__DATA__")
+        assertNotNull(extracted)
+        val obj = JsonParser.parseString(extracted!!).asJsonObject
+        assertEquals(11082, obj.get("news_id").asInt)
+        assertEquals(1, obj.getAsJsonArray("chapters").size())
+    }
+
+    @Test
+    fun libraryDeduplicationMergesSameOriginalTitleAcrossSitesAndSupportsTriStateFilter() {
+        val entries = listOf(
+            LibraryMangaEntity(
+                uniqueKey = "mangalib::7965--chainsaw-man",
+                sourceId = "mangalib",
+                sourceName = "MangaLib",
+                mangaId = "7965--chainsaw-man",
+                title = "Человек-бензопила",
+                altTitle = "Chainsaw Man",
+                coverUrl = "https://img/csm1.jpg",
+                languageCode = "ru",
+                categoryKey = LibraryCategory.READING.key,
+                inLibrary = true
+            ),
+            LibraryMangaEntity(
+                uniqueKey = "senkuro::MANGA:123",
+                sourceId = "senkuro",
+                sourceName = "Senkuro",
+                mangaId = "MANGA:123",
+                title = "Человек-бензопила",
+                altTitle = "Chainsaw Man / チェンソーマン",
+                coverUrl = "https://img/csm2.jpg",
+                languageCode = "ru",
+                categoryKey = LibraryCategory.READING.key,
+                inLibrary = true
+            )
+        )
+        val deduped = TitleGrouping.deduplicateLibraryEntries(entries)
+        assertEquals(1, deduped.size)
+        assertEquals(2, deduped[0].distinctSourceCount)
+
+        val filter = CatalogFilter(
+            types = setOf(MangaTypeFilter.MANGA),
+            excludedTypes = setOf(MangaTypeFilter.COMICS),
+            genres = setOf(MangaGenreFilter.ACTION),
+            excludedGenres = setOf(MangaGenreFilter.HAREM)
+        )
+        assertFalse(filter.isEmpty)
+        assertEquals(4, filter.activeCount)
     }
 }
