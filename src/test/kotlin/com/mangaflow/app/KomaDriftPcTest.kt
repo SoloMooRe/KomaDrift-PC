@@ -1,8 +1,10 @@
 package com.mangaflow.app
 
+import com.mangaflow.app.data.local.LibImportSite
 import com.mangaflow.app.data.local.LibraryExportFormat
 import com.mangaflow.app.data.local.LibraryExporter
 import com.mangaflow.app.data.local.LibraryMangaEntity
+import com.mangaflow.app.data.local.MangaLibImporter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
@@ -198,5 +200,48 @@ class KomaDriftPcTest {
         val txt = LibraryExporter.buildContent(sample, LibraryExportFormat.TXT)
         assertTrue(txt.contains("=== Читаю (1) ==="))
         assertTrue(txt.contains("Человек-бензопила / Chainsaw Man"))
+
+        // Round-trip KomaDrift PC JSON import
+        val importedBack = MangaLibImporter.parseJsonFile(json)
+        assertEquals(1, importedBack.size)
+        assertEquals("mangalib::7965--chainsaw-man", importedBack[0].uniqueKey)
+        assertEquals(LibraryCategory.READING, importedBack[0].category)
+    }
+
+    @Test
+    fun mangalibImporterParsesUrlsStatusesAndBookmarks() {
+        assertEquals("123456", MangaLibImporter.parseUserIdFromInput("123456"))
+        assertEquals("123456", MangaLibImporter.parseUserIdFromInput("https://mangalib.me/ru/user/123456?tab=bookmarks"))
+        assertEquals("9876", MangaLibImporter.parseUserIdFromInput("https://lib.social/user/9876"))
+        assertNull(MangaLibImporter.parseUserIdFromInput("not-a-user"))
+
+        assertEquals(LibraryCategory.READING, MangaLibImporter.mapMangaLibStatus(1))
+        assertEquals(LibraryCategory.PLANNED, MangaLibImporter.mapMangaLibStatus(2))
+        assertEquals(LibraryCategory.DROPPED, MangaLibImporter.mapMangaLibStatus(3))
+        assertEquals(LibraryCategory.COMPLETED, MangaLibImporter.mapMangaLibStatus(4))
+
+        val mangalibJson = """
+            {
+              "data": [
+                {
+                  "status": 4,
+                  "media": {
+                    "slug_url": "285--tower-of-god",
+                    "rus_name": "Башня Бога",
+                    "eng_name": "Tower of God",
+                    "site": 1,
+                    "cover": { "default": "https://cover.cdnlibs.org/tog.jpg" },
+                    "status": { "label": "Онгоинг" }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = MangaLibImporter.parseJsonFile(mangalibJson)
+        assertEquals(1, parsed.size)
+        assertEquals("mangalib::285--tower-of-god", parsed[0].uniqueKey)
+        assertEquals("Башня Бога", parsed[0].title)
+        assertEquals("Tower of God", parsed[0].altTitle)
+        assertEquals(LibraryCategory.COMPLETED, parsed[0].category)
     }
 }

@@ -5,9 +5,13 @@ import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.local.ChapterProgressEntity
 import com.mangaflow.app.data.local.DownloadDao
 import com.mangaflow.app.data.local.DownloadedChapterEntity
+import com.mangaflow.app.data.local.LibImportSite
 import com.mangaflow.app.data.local.LibraryDao
+import com.mangaflow.app.data.local.LibraryImportSummary
 import com.mangaflow.app.data.local.LibraryMangaEntity
+import com.mangaflow.app.data.local.MangaLibImporter
 import com.mangaflow.app.data.local.ProgressDao
+import okhttp3.OkHttpClient
 import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
@@ -54,6 +58,7 @@ class MangaRepository(
     val sourceRegistry: SourceRegistry,
     val downloadManager: ChapterDownloadManager,
     private val cookieJar: WebViewCookieJar,
+    private val okHttpClient: OkHttpClient,
     private val libraryDao: LibraryDao,
     private val progressDao: ProgressDao,
     private val downloadDao: DownloadDao
@@ -511,6 +516,82 @@ class MangaRepository(
 
     suspend fun removeFromLibrary(uniqueKey: String) {
         libraryDao.removeFromLibrary(uniqueKey)
+    }
+
+    suspend fun importLibraryEntries(
+        entries: List<LibraryMangaEntity>,
+        overwriteExistingCategory: Boolean = false,
+        profileLabel: String = ""
+    ): LibraryImportSummary {
+        var added = 0
+        var updated = 0
+        var skipped = 0
+        for (entry in entries) {
+            val existing = libraryDao.getManga(entry.uniqueKey)
+            if (existing == null || !existing.inLibrary) {
+                libraryDao.upsert(
+                    entry.copy(
+                        inLibrary = true,
+                        localCoverPath = existing?.localCoverPath,
+                        lastReadAt = existing?.lastReadAt ?: 0L,
+                        lastReadChapterId = existing?.lastReadChapterId,
+                        lastReadChapterTitle = existing?.lastReadChapterTitle ?: entry.lastReadChapterTitle
+                    )
+                )
+                added++
+            } else if (overwriteExistingCategory && existing.categoryKey != entry.categoryKey) {
+                libraryDao.updateCategory(entry.uniqueKey, entry.categoryKey)
+                updated++
+            } else {
+                skipped++
+            }
+        }
+        return LibraryImportSummary(
+            added = added,
+            updated = updated,
+            skipped = skipped,
+            profileLabel = profileLabel
+        )
+    }
+
+    suspend fun importFromMangaLib(
+        rawUserInput: String,
+        sites: Set<LibImportSite>,
+        overwriteExistingCategory: Boolean = false,
+        onProgress: (String) -> Unit = {}
+    ): Result<LibraryImportSummary> = runCatching {
+        onProgress("Определение профиля MangaLib...")
+        var userId = MangaLibImporter.parseUserIdFromInput(rawUserInput)
+        var profileLabel = ""
+
+        if (userId == null) {
+            val me = MangaLibImporter.fetchAuthenticatedUser(okHttpClient)
+                ?: throw IllegalArgumentException(
+                    "Укажите ссылку на профиль или ID пользователя MangaLib (например: https://mangalib.me/ru/user/123456), либо сначала войдите в аккаунт MangaLib в Меню → Аккаунты."
+                )
+            userId = me.first
+            profileLabel = me.second
+        } else {
+            profileLabel = MangaLibImporter.fetchProfileUsername(okHttpClient, userId) ?: "ID $userId"
+        }
+
+        val bookmarks = MangaLibImporter.fetchBookmarksFromMangaLib(
+            client = okHttpClient,
+            userId = userId,
+            sites = sites,
+            onProgress = onProgress
+        )
+        if (bookmarks.isEmpty()) {
+            throw IllegalStateException(
+                "У пользователя $profileLabel не найдено доступных закладок (возможно, список скрыт настройками приватности)."
+            )
+        }
+        onProgress("Сохранение ${bookmarks.size} тайтлов в библиотеку...")
+        importLibraryEntries(
+            entries = bookmarks,
+            overwriteExistingCategory = overwriteExistingCategory,
+            profileLabel = profileLabel
+        )
     }
 
     /**

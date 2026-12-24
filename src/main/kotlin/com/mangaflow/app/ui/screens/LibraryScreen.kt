@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,16 +32,21 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,9 +66,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mangaflow.app.data.local.AppPaths
+import com.mangaflow.app.data.local.LibImportSite
 import com.mangaflow.app.data.local.LibraryExportFormat
 import com.mangaflow.app.data.local.LibraryExporter
+import com.mangaflow.app.data.local.LibraryImportSummary
 import com.mangaflow.app.data.local.LibraryMangaEntity
+import com.mangaflow.app.data.local.MangaLibImporter
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaLanguage
@@ -83,7 +94,7 @@ private enum class LibrarySort(val label: String) {
     ADDED("По дате добавления")
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     repository: MangaRepository,
@@ -92,6 +103,7 @@ fun LibraryScreen(
     val libraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
     val allDownloads by repository.observeAllDownloads().collectAsState(initial = emptyList())
     val offlineOnlyMode by repository.preferences.offlineOnlyMode.collectAsState()
+    val authStates by repository.preferences.authStates.collectAsState()
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
 
@@ -104,11 +116,25 @@ fun LibraryScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var categoryEditTarget by remember { mutableStateOf<LibraryMangaEntity?>(null) }
 
+    // Export state
     var showExportDialog by remember { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(LibraryExportFormat.JSON) }
     var exportOnlyFiltered by remember { mutableStateOf(false) }
     var exportedFileBanner by remember { mutableStateOf<File?>(null) }
-    var exportErrorBanner by remember { mutableStateOf<String?>(null) }
+    var statusErrorBanner by remember { mutableStateOf<String?>(null) }
+
+    // Import state
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importTab by remember { mutableIntStateOf(0) } // 0 = MangaLib online, 1 = File JSON
+    var mangalibUserInput by remember { mutableStateOf("") }
+    var selectedLibSites by remember { mutableStateOf(setOf(LibImportSite.MANGALIB)) }
+    var overwriteCategories by remember { mutableStateOf(false) }
+    var importBusy by remember { mutableStateOf(false) }
+    var importProgressText by remember { mutableStateOf("") }
+    var importDialogError by remember { mutableStateOf<String?>(null) }
+    var importSummaryBanner by remember { mutableStateOf<LibraryImportSummary?>(null) }
+
+    val isMangaLibLoggedIn = authStates["mangalib"]?.isLoggedIn == true
 
     val downloadsByManga = remember(allDownloads) {
         allDownloads.groupBy { it.mangaKey }.mapValues { it.value.size }
@@ -153,12 +179,28 @@ fun LibraryScreen(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+                CompactChip(
+                    label = "Импорт",
+                    selected = false,
+                    onClick = {
+                        importDialogError = null
+                        importProgressText = ""
+                        showImportDialog = true
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.FileDownload,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                )
                 if (libraryItems.isNotEmpty()) {
                     CompactChip(
                         label = "Экспорт",
                         selected = false,
                         onClick = {
-                            exportErrorBanner = null
+                            statusErrorBanner = null
                             showExportDialog = true
                         },
                         leadingIcon = {
@@ -201,6 +243,37 @@ fun LibraryScreen(
             }
         )
 
+        if (importSummaryBanner != null) {
+            val s = importSummaryBanner!!
+            val labelPart = if (s.profileLabel.isNotBlank()) " (${s.profileLabel})" else ""
+            Surface(
+                color = MintSuccess.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Импорт$labelPart завершён: добавлено ${s.added}, обновлено ${s.updated}, пропущено ${s.skipped}",
+                        fontSize = 12.5.sp,
+                        color = MintSuccess,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { importSummaryBanner = null }) {
+                        Text("Скрыть", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         if (exportedFileBanner != null) {
             Surface(
                 color = MintSuccess.copy(alpha = 0.16f),
@@ -239,7 +312,7 @@ fun LibraryScreen(
             }
         }
 
-        if (!exportErrorBanner.isNullOrBlank()) {
+        if (!statusErrorBanner.isNullOrBlank()) {
             Surface(
                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(10.dp),
@@ -248,7 +321,7 @@ fun LibraryScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = exportErrorBanner!!,
+                    text = statusErrorBanner!!,
                     color = MaterialTheme.colorScheme.error,
                     fontSize = 12.5.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -346,11 +419,23 @@ fun LibraryScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Добавляйте мангу или ранобэ в «Читаю», «В планах», «Прочитано» или «Брошено». Наведите на карточку для смены категории.",
+                        text = "Добавляйте тайтлы из каталога или импортируйте свой список закладок с MangaLib.",
                         fontSize = 13.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
+                    if (libraryItems.isEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Button(onClick = {
+                            importTab = 0
+                            importDialogError = null
+                            showImportDialog = true
+                        }) {
+                            Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Импортировать с MangaLib")
+                        }
+                    }
                 }
             }
         } else {
@@ -401,6 +486,200 @@ fun LibraryScreen(
         }
     }
 
+    // IMPORT DIALOG (MangaLib online + JSON file)
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!importBusy) showImportDialog = false },
+            title = { Text("Импорт тайтлов в библиотеку") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactChip(
+                            label = "С MangaLib",
+                            selected = importTab == 0,
+                            onClick = { if (!importBusy) { importTab = 0; importDialogError = null } }
+                        )
+                        CompactChip(
+                            label = "Из файла JSON",
+                            selected = importTab == 1,
+                            onClick = { if (!importBusy) { importTab = 1; importDialogError = null } }
+                        )
+                    }
+
+                    if (importTab == 0) {
+                        Text(
+                            text = if (isMangaLibLoggedIn) {
+                                "Вставьте ссылку на профиль или ID пользователя MangaLib (или оставьте пустым — загрузятся закладки из вашего подключённого аккаунта)."
+                            } else {
+                                "Вставьте ссылку на профиль MangaLib (например: https://mangalib.me/ru/user/123456) или просто цифровой ID. Для приватных списков войдите в MangaLib в Меню → Аккаунты."
+                            },
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = mangalibUserInput,
+                            onValueChange = {
+                                mangalibUserInput = it
+                                importDialogError = null
+                            },
+                            enabled = !importBusy,
+                            label = { Text("Ссылка на профиль или ID MangaLib") },
+                            placeholder = { Text("https://mangalib.me/ru/user/123456") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Text("Сайты сети Lib для импорта:", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            LibImportSite.entries.forEach { site ->
+                                val selected = site in selectedLibSites
+                                CompactChip(
+                                    label = site.sourceName,
+                                    selected = selected,
+                                    onClick = {
+                                        if (!importBusy) {
+                                            selectedLibSites = if (selected) {
+                                                if (selectedLibSites.size > 1) selectedLibSites - site else selectedLibSites
+                                            } else {
+                                                selectedLibSites + site
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Поддерживаются JSON-файлы, экспортированные из KomaDrift PC, а также JSON-выгрузки закладок MangaLib / Lib.Social.",
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !importBusy) { overwriteCategories = !overwriteCategories }
+                    ) {
+                        Checkbox(
+                            checked = overwriteCategories,
+                            enabled = !importBusy,
+                            onCheckedChange = { overwriteCategories = it }
+                        )
+                        Text(
+                            text = "Обновлять категорию у уже добавленных тайтлов",
+                            fontSize = 12.5.sp
+                        )
+                    }
+
+                    if (importBusy && importProgressText.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(importProgressText, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+
+                    if (!importDialogError.isNullOrBlank()) {
+                        Text(
+                            text = importDialogError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (importTab == 0) {
+                    Button(
+                        enabled = !importBusy && (mangalibUserInput.isNotBlank() || isMangaLibLoggedIn),
+                        onClick = {
+                            scope.launch {
+                                importBusy = true
+                                importDialogError = null
+                                importProgressText = "Подключение к MangaLib..."
+                                val res = repository.importFromMangaLib(
+                                    rawUserInput = mangalibUserInput,
+                                    sites = selectedLibSites,
+                                    overwriteExistingCategory = overwriteCategories,
+                                    onProgress = { msg -> importProgressText = msg }
+                                )
+                                importBusy = false
+                                if (res.isSuccess) {
+                                    importSummaryBanner = res.getOrNull()
+                                    showImportDialog = false
+                                } else {
+                                    importDialogError = res.exceptionOrNull()?.message ?: "Ошибка импорта с MangaLib"
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (importBusy) "Импортируем..." else "Импортировать")
+                    }
+                } else {
+                    Button(
+                        enabled = !importBusy,
+                        onClick = {
+                            scope.launch {
+                                importBusy = true
+                                importDialogError = null
+                                importProgressText = "Чтение файла..."
+                                try {
+                                    val file = withContext(Dispatchers.IO) {
+                                        AppPaths.openFileDialog(
+                                            title = "Выберите JSON-файл с тайтлами",
+                                            filterDescription = "JSON файлы (*.json)|*.json"
+                                        )
+                                    }
+                                    if (file == null) {
+                                        importBusy = false
+                                        return@launch
+                                    }
+                                    val entries = withContext(Dispatchers.IO) {
+                                        MangaLibImporter.parseJsonFile(file.readText(Charsets.UTF_8))
+                                    }
+                                    if (entries.isEmpty()) {
+                                        importDialogError = "В выбранном файле не найдено распознанных тайтлов."
+                                    } else {
+                                        val summary = repository.importLibraryEntries(
+                                            entries = entries,
+                                            overwriteExistingCategory = overwriteCategories,
+                                            profileLabel = file.name
+                                        )
+                                        importSummaryBanner = summary
+                                        showImportDialog = false
+                                    }
+                                } catch (e: Exception) {
+                                    importDialogError = "Ошибка чтения файла: ${e.message ?: "неверный формат JSON"}"
+                                } finally {
+                                    importBusy = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Выбрать JSON-файл...")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !importBusy,
+                    onClick = { showImportDialog = false }
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    // EXPORT DIALOG
     if (showExportDialog) {
         val targetList = if (exportOnlyFiltered) filtered else libraryItems
         AlertDialog(
@@ -464,10 +743,10 @@ fun LibraryScreen(
                                         LibraryExporter.exportToFile(listToExport, fmt, chosen)
                                     }
                                     exportedFileBanner = saved
-                                    exportErrorBanner = null
+                                    statusErrorBanner = null
                                 }
                             } catch (e: Exception) {
-                                exportErrorBanner = "Ошибка экспорта: ${e.message ?: "не удалось сохранить файл"}"
+                                statusErrorBanner = "Ошибка экспорта: ${e.message ?: "не удалось сохранить файл"}"
                             }
                         }
                     }
