@@ -235,7 +235,9 @@ class SocialLibSource(
                 val volume = obj.str("volume")
                 val number = obj.str("number")
                 val name = obj.str("name")
-                val isBundle = obj.get("bundle_id")?.let { !it.isJsonNull } == true
+                val isBundle = obj.get("bundle_id")?.let { !it.isJsonNull } == true ||
+                    obj.get("is_paid")?.let { !it.isJsonNull && it.asJsonPrimitive.isBoolean && it.asBoolean } == true ||
+                    (obj.get("price")?.let { !it.isJsonNull && it.isJsonPrimitive && (it.asDouble > 0.0) } == true)
                 val branches = obj.getAsJsonArray("branches")
                 if (branches != null && branches.size() > 0) {
                     for (bEl in branches) {
@@ -243,6 +245,9 @@ class SocialLibSource(
                         val branchId = bObj.str("branch_id")
                         val bRecordId = bObj.str("id")
                         val date = bObj.str("created_at").take(10)
+                        val restrictedBranch = bObj.obj("restricted_view")?.let { rv ->
+                            rv.get("is_open")?.let { !it.isJsonNull && it.isJsonPrimitive && !it.asBoolean } == true
+                        } == true
                         val scanlator = bObj.getAsJsonArray("teams")
                             ?.mapNotNull { it.asJsonObject.str("name").takeIf(String::isNotBlank) }
                             ?.joinToString(" & ")
@@ -265,7 +270,7 @@ class SocialLibSource(
                                 contentType = info.contentType,
                                 scanlator = scanlator,
                                 date = date,
-                                isPaid = isBundle,
+                                isPaid = isBundle || restrictedBranch,
                                 extraRef = "$slugUrl|$volume|$number|$branchId"
                             )
                         )

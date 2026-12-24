@@ -9,6 +9,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
+enum class LibraryViewMode(val key: String, val labelRu: String) {
+    LIST("list", "Список"),
+    GRID("grid", "Плитка");
+
+    companion object {
+        fun fromKey(key: String?): LibraryViewMode =
+            entries.firstOrNull { it.key == key } ?: LIST
+    }
+}
+
 data class SourceAuthState(
     val isLoggedIn: Boolean = false,
     val username: String = "",
@@ -32,6 +42,8 @@ private data class PersistedPrefs(
     val darkTheme: Boolean = true,
     val highRefreshRate: Boolean = true,
     val autoCheckUpdates: Boolean = true,
+    val disableAutoTracking: Boolean = false,
+    val libraryViewMode: String = LibraryViewMode.LIST.key,
     val authStates: Map<String, SourceAuthState> = emptyMap(),
     val windowWidth: Int = 1280,
     val windowHeight: Int = 820,
@@ -139,6 +151,12 @@ class AppPreferences(
 
     private val _autoCheckUpdates = MutableStateFlow(current.autoCheckUpdates)
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+
+    private val _disableAutoTracking = MutableStateFlow(current.disableAutoTracking)
+    val disableAutoTracking: StateFlow<Boolean> = _disableAutoTracking.asStateFlow()
+
+    private val _libraryViewMode = MutableStateFlow(LibraryViewMode.fromKey(current.libraryViewMode))
+    val libraryViewMode: StateFlow<LibraryViewMode> = _libraryViewMode.asStateFlow()
 
     private val _authStates = MutableStateFlow(
         allKnownSourceIds.associateWith { id ->
@@ -268,6 +286,16 @@ class AppPreferences(
     fun setAutoCheckUpdates(enabled: Boolean) {
         _autoCheckUpdates.value = enabled
         update { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    fun setDisableAutoTracking(enabled: Boolean) {
+        _disableAutoTracking.value = enabled
+        update { it.copy(disableAutoTracking = enabled) }
+    }
+
+    fun setLibraryViewMode(mode: LibraryViewMode) {
+        _libraryViewMode.value = mode
+        update { it.copy(libraryViewMode = mode.key) }
     }
 
     fun saveWindowGeometry(width: Int, height: Int, maximized: Boolean) {

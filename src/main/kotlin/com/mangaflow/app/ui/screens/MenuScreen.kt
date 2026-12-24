@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
@@ -85,6 +86,7 @@ fun MenuScreen(
     val readerMode by repository.preferences.readerMode.collectAsState()
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     val darkTheme by repository.preferences.darkTheme.collectAsState()
+    val disableAutoTracking by repository.preferences.disableAutoTracking.collectAsState()
     val autoCheckUpdates by repository.preferences.autoCheckUpdates.collectAsState()
     val currentDataDir by AppPaths.dataDirFlow.collectAsState()
     val updateState by updateManager.state.collectAsState()
@@ -223,6 +225,29 @@ fun MenuScreen(
                                 Switch(
                                     checked = offlineOnly,
                                     onCheckedChange = { repository.preferences.setOfflineOnlyMode(it) }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Rounded.BookmarkRemove, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("Выключить автоматическое добавление", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "Не добавлять тайтлы в «Читаю» и не отмечать прочитанные главы автоматически",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = disableAutoTracking,
+                                    onCheckedChange = { repository.preferences.setDisableAutoTracking(it) }
                                 )
                             }
 

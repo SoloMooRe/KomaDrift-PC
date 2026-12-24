@@ -360,7 +360,7 @@ fun ReaderScreen(
         val next = ps.currentPage + delta
         if (next in pagesList.indices) {
             pagedOffset = Offset.Zero
-            scope.launch { ps.animateScrollToPage(next) }
+            scope.launch { ps.scrollToPage(next) }
         } else if (next >= pagesList.size && nextChapter != null) {
             switchToChapter(nextChapter, markCurrentFinished = true)
         } else if (next < 0 && prevChapter != null) {
@@ -715,7 +715,8 @@ fun ReaderScreen(
 
                         HorizontalPager(
                             state = pagerState,
-                            userScrollEnabled = readerImageZoom <= 1.05f,
+                            beyondViewportPageCount = 1,
+                            userScrollEnabled = false,
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
                             DesktopZoomablePage(

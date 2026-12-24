@@ -1,5 +1,7 @@
 package com.mangaflow.app.data.repository
 
+import com.mangaflow.app.data.local.LibraryMangaEntity
+import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaItem
 
 /**
@@ -159,5 +161,52 @@ object TitleGrouping {
             if (m.rating.isNotBlank()) score += 1
             score
         } ?: members.first()
+    }
+}
+
+/**
+ * Fast O(1) lookup index matching catalog / search items against the user's Library
+ * by exact uniqueKey OR normalized original/alternative title across different sites.
+ */
+class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
+    private val byUniqueKey = HashMap<String, LibraryCategory>()
+    private val byTitleKey = HashMap<String, LibraryCategory>()
+
+    init {
+        val priority = mapOf(
+            LibraryCategory.READING to 4,
+            LibraryCategory.COMPLETED to 3,
+            LibraryCategory.PLANNED to 2,
+            LibraryCategory.DROPPED to 1
+        )
+        fun putWithPriority(map: HashMap<String, LibraryCategory>, key: String, cat: LibraryCategory) {
+            val prev = map[key]
+            if (prev == null || (priority[cat] ?: 0) > (priority[prev] ?: 0)) {
+                map[key] = cat
+            }
+        }
+
+        libraryEntries.filter { it.inLibrary }.forEach { entity ->
+            val cat = entity.category
+            byUniqueKey[entity.uniqueKey] = cat
+            val keys = TitleGrouping.extractKeys(entity.toMangaItem())
+            keys.forEach { k -> putWithPriority(byTitleKey, k, cat) }
+        }
+    }
+
+    fun findCategory(item: MangaItem): LibraryCategory? {
+        byUniqueKey[item.uniqueKey]?.let { return it }
+        item.groupedSources.forEach { member ->
+            byUniqueKey[member.uniqueKey]?.let { return it }
+        }
+        for (k in TitleGrouping.extractKeys(item)) {
+            byTitleKey[k]?.let { return it }
+        }
+        for (member in item.groupedSources) {
+            for (k in TitleGrouping.extractKeys(member)) {
+                byTitleKey[k]?.let { return it }
+            }
+        }
+        return null
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -84,6 +85,7 @@ import com.mangaflow.app.data.model.DownloadStatus
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.repository.LibraryStatusIndex
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CategoryPickerSheet
 import com.mangaflow.app.ui.components.CompactChip
@@ -106,6 +108,8 @@ fun MangaDetailsScreen(
     var activeMangaKey by remember(mangaKey) { mutableStateOf(mangaKey) }
 
     val libraryEntity by repository.observeLibraryManga(activeMangaKey).collectAsState(initial = null)
+    val allLibraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
+    val libraryStatusIndex = remember(allLibraryItems) { LibraryStatusIndex(allLibraryItems) }
     val progressList by repository.observeProgressForManga(activeMangaKey).collectAsState(initial = emptyList())
     val downloadedList by repository.observeDownloadsForManga(activeMangaKey).collectAsState(initial = emptyList())
     val activeTasks by repository.downloadManager.activeTasks.collectAsState()
@@ -113,6 +117,8 @@ fun MangaDetailsScreen(
     val listState = rememberLazyListState()
 
     var details by remember(mangaKey) { mutableStateOf<MangaDetails?>(null) }
+    var firstChapterProbedPaid by remember(mangaKey) { mutableStateOf(false) }
+    var isProbingFirstChapter by remember(mangaKey) { mutableStateOf(false) }
     var alternativeSources by remember(mangaKey) {
         mutableStateOf(repository.getKnownAlternativeSources(mangaKey))
     }
@@ -166,6 +172,36 @@ fun MangaDetailsScreen(
     LaunchedEffect(mangaKey) {
         activeMangaKey = mangaKey
         loadDetails(mangaKey, allowAutoFallback = true)
+    }
+
+    val ascendingAllChapters = remember(details) {
+        details?.chapters.orEmpty().sortedWith(
+            compareBy<ChapterItem>(
+                { it.volume.toDoubleOrNull() ?: Double.MAX_VALUE },
+                { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
+            )
+        )
+    }
+    val firstChapter = ascendingAllChapters.firstOrNull()
+    val paidChaptersCount = remember(details) { details?.chapters.orEmpty().count { it.isPaid } }
+    val firstChapterPaidStatic = firstChapter?.isPaid == true
+
+    // Active check of the first chapter: if the 1st chapter is paid/locked, likely the rest are too!
+    LaunchedEffect(details?.manga?.uniqueKey, firstChapter?.uniqueKey) {
+        firstChapterProbedPaid = false
+        val ch = firstChapter ?: return@LaunchedEffect
+        if (ch.isPaid || ch.uniqueKey in downloadedKeys) {
+            isProbingFirstChapter = false
+            return@LaunchedEffect
+        }
+        isProbingFirstChapter = true
+        firstChapterProbedPaid = try {
+            repository.isChapterLockedOrPaidOnSource(ch)
+        } catch (_: Exception) {
+            false
+        } finally {
+            isProbingFirstChapter = false
+        }
     }
 
     val translatorsWithCounts = remember(details) {
@@ -333,6 +369,59 @@ fun MangaDetailsScreen(
                             }
                         }
 
+                        // Paid / locked chapters warning banner (checks first chapter + paid flags)
+                        val totalCh = d.chapters.size
+                        val allOrFirstPaid = totalCh > 0 && (firstChapterPaidStatic || firstChapterProbedPaid || paidChaptersCount == totalCh)
+                        val somePaid = totalCh > 0 && !allOrFirstPaid && paidChaptersCount > 0
+                        if (allOrFirstPaid || somePaid) {
+                            item {
+                                Surface(
+                                    color = AmberWarn.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                tint = AmberWarn,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = when {
+                                                    firstChapterPaidStatic || (paidChaptersCount == totalCh && totalCh > 0) ->
+                                                        "На ${d.manga.sourceName} главы платные (включая первую — скорее всего, остальные тоже платные)."
+                                                    firstChapterProbedPaid ->
+                                                        "Первая глава на ${d.manga.sourceName} платная или закрыта (скорее всего, остальные главы тоже недоступны без оплаты/входа)."
+                                                    else ->
+                                                        "Часть глав на ${d.manga.sourceName} платная ($paidChaptersCount из $totalCh отмечены замком)."
+                                                },
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        TextButton(onClick = { showSourceSwitcher = true }) {
+                                            Text("Другой сайт", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             Row(
                                 modifier = Modifier
@@ -397,6 +486,15 @@ fun MangaDetailsScreen(
                                             text = "Статус: ${d.status}",
                                             fontSize = 12.5.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    val syncedFromOtherSite = if (!inLib) libraryStatusIndex.findCategory(d.manga) else null
+                                    if (syncedFromOtherSite != null) {
+                                        Spacer(Modifier.height(6.dp))
+                                        SmallBadge(
+                                            text = "В библиотеке (другой сайт): ${syncedFromOtherSite.labelRu}",
+                                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                            contentColor = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                     val lastChTitle = libraryEntity?.lastReadChapterTitle
@@ -628,6 +726,13 @@ fun MangaDetailsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(chapter.language.badge, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                                            if (chapter.isPaid) {
+                                                SmallBadge(
+                                                    text = "Платная",
+                                                    containerColor = AmberWarn.copy(alpha = 0.22f),
+                                                    contentColor = AmberWarn
+                                                )
+                                            }
                                             if (isRead) {
                                                 SmallBadge(
                                                     text = "Прочитано",
@@ -651,6 +756,22 @@ fun MangaDetailsScreen(
                                                 )
                                             }
                                         }
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                repository.setChapterReadManual(activeMangaKey, chapter, !isRead)
+                                            }
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isRead) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                            contentDescription = if (isRead) "Снять отметку прочитано" else "Отметить прочитанной",
+                                            tint = if (isRead) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
 
                                     when {

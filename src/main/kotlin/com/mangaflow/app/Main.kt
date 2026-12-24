@@ -64,6 +64,7 @@ import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.ui.components.AppUpdateDialogHost
 import com.mangaflow.app.ui.components.ThemedWindowFrame
+import com.mangaflow.app.ui.components.WindowSnapZone
 import com.mangaflow.app.ui.components.computeFullMonitorBounds
 import com.mangaflow.app.ui.components.computeUsableScreenBounds
 import com.mangaflow.app.ui.screens.AccountsScreen
@@ -144,8 +145,9 @@ fun main() = application {
         )
     )
 
-    // Custom borderless maximize & fullscreen state (NEVER uses AWT exclusive setFullScreenWindow which freezes Direct3D)
+    // Custom borderless maximize, Aero Snap & fullscreen state (NEVER uses AWT exclusive setFullScreenWindow which freezes Direct3D)
     var isMaximized by remember { mutableStateOf(container.preferences.savedWindowMaximized) }
+    var isSnapped by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var savedFloatingBounds by remember { mutableStateOf<Rectangle?>(null) }
     var wasMaximizedBeforeFullscreen by remember { mutableStateOf(false) }
@@ -167,6 +169,7 @@ fun main() = application {
         }
         if (isMaximized) {
             isMaximized = false
+            isSnapped = false
             val restore = savedFloatingBounds ?: Rectangle(
                 100,
                 80,
@@ -175,16 +178,36 @@ fun main() = application {
             )
             applyBoundsSafe(restore)
         } else {
-            savedFloatingBounds = Rectangle(w.bounds)
+            if (!isSnapped) {
+                savedFloatingBounds = Rectangle(w.bounds)
+            }
+            isSnapped = false
             isMaximized = true
             applyBoundsSafe(computeUsableScreenBounds(w))
         }
     }
 
+    fun snapWindow(zone: WindowSnapZone, targetBounds: Rectangle) {
+        val w = awtWindowRef ?: return
+        if (zone == WindowSnapZone.NONE) return
+        if (!isMaximized && !isSnapped) {
+            savedFloatingBounds = Rectangle(w.bounds)
+        }
+        isFullscreen = false
+        if (zone == WindowSnapZone.MAXIMIZE) {
+            isMaximized = true
+            isSnapped = false
+        } else {
+            isMaximized = false
+            isSnapped = true
+        }
+        applyBoundsSafe(targetBounds)
+    }
+
     fun enterFullscreen() {
         val w = awtWindowRef ?: return
         if (isFullscreen) return
-        if (!isMaximized) {
+        if (!isMaximized && !isSnapped) {
             savedFloatingBounds = Rectangle(w.bounds)
         }
         wasMaximizedBeforeFullscreen = isMaximized
@@ -201,6 +224,7 @@ fun main() = application {
             applyBoundsSafe(computeUsableScreenBounds(w))
         } else {
             isMaximized = false
+            isSnapped = false
             val restore = savedFloatingBounds ?: Rectangle(
                 100,
                 80,
@@ -217,20 +241,21 @@ fun main() = application {
 
     fun restoreForDrag(screenX: Int, screenY: Int) {
         val w = awtWindowRef ?: return
-        if (!isMaximized) return
+        if (!isMaximized && !isSnapped) return
         val targetW = savedFloatingBounds?.width ?: container.preferences.savedWindowWidth
         val targetH = savedFloatingBounds?.height ?: container.preferences.savedWindowHeight
         val ratio = ((screenX - w.x).toFloat() / w.width.coerceAtLeast(1).toFloat()).coerceIn(0.15f, 0.85f)
         val newX = screenX - (targetW * ratio).toInt()
         val newY = (screenY - 18).coerceAtLeast(0)
         isMaximized = false
+        isSnapped = false
         val rect = Rectangle(newX, newY, targetW, targetH)
         savedFloatingBounds = rect
         w.bounds = rect
     }
 
     fun saveGeometryAndExit() {
-        val boundsToSave = if (isMaximized || isFullscreen) {
+        val boundsToSave = if (isMaximized || isFullscreen || isSnapped) {
             savedFloatingBounds
         } else {
             awtWindowRef?.bounds
@@ -313,11 +338,13 @@ fun main() = application {
                 versionLabel = "v${BuildConfig.VERSION_NAME}",
                 appIconBitmap = appIconBitmap,
                 isMaximized = isMaximized,
+                isSnapped = isSnapped,
                 isFullscreen = isFullscreen,
                 onMinimize = { windowState.isMinimized = true },
                 onToggleMaximize = ::toggleMaximize,
                 onToggleFullscreen = ::toggleFullscreen,
                 onRestoreForDrag = ::restoreForDrag,
+                onSnapWindow = ::snapWindow,
                 onClose = ::saveGeometryAndExit
             ) {
                 Surface(

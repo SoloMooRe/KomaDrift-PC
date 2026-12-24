@@ -101,6 +101,7 @@ interface LibraryDao {
 }
 
 interface ProgressDao {
+    fun observeAll(): Flow<List<ChapterProgressEntity>>
     fun observeForManga(mangaKey: String): Flow<List<ChapterProgressEntity>>
     suspend fun getProgress(chapterKey: String): ChapterProgressEntity?
     suspend fun upsert(entity: ChapterProgressEntity)
@@ -464,6 +465,19 @@ class MangaDatabase private constructor(initialDbFile: File) {
     }
 
     private val progressDaoImpl = object : ProgressDao {
+        override fun observeAll(): Flow<List<ChapterProgressEntity>> =
+            observeWithTrigger(progressChanges) {
+                synchronized(dbLock) {
+                    val list = mutableListOf<ChapterProgressEntity>()
+                    connection.prepareStatement("SELECT * FROM chapter_progress").use { ps ->
+                        ps.executeQuery().use { rs ->
+                            while (rs.next()) list.add(rs.toProgressEntity())
+                        }
+                    }
+                    list
+                }
+            }
+
         override fun observeForManga(mangaKey: String): Flow<List<ChapterProgressEntity>> =
             observeWithTrigger(progressChanges) {
                 synchronized(dbLock) {

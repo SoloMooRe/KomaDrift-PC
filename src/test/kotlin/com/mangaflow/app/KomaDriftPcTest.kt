@@ -2,6 +2,7 @@ package com.mangaflow.app
 
 import com.google.gson.JsonParser
 import com.mangaflow.app.data.local.LibImportSite
+import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.local.MangaLibImporter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
@@ -11,9 +12,15 @@ import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.ReaderMode
 import com.mangaflow.app.data.network.CapturedCookie
 import com.mangaflow.app.data.network.DesktopBrowserAuth
+import com.mangaflow.app.data.repository.LibraryStatusIndex
 import com.mangaflow.app.data.repository.TitleGrouping
 import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.update.AppUpdateManager
+import com.mangaflow.app.ui.components.WindowSnapZone
+import com.mangaflow.app.ui.components.applyMagneticEdgeSnap
+import com.mangaflow.app.ui.components.computeSnapBounds
+import com.mangaflow.app.ui.components.detectWindowSnapZone
+import java.awt.Rectangle
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -266,5 +273,52 @@ class KomaDriftPcTest {
         )
         assertNotNull(firefox)
         assertFalse(DesktopBrowserAuth.isChromiumBrowserExe(firefox!!))
+    }
+
+    @Test
+    fun libraryStatusIndexSyncsStatusesAcrossSitesByOriginalTitle() {
+        val lib = listOf(
+            LibraryMangaEntity(
+                uniqueKey = "mangalib::7965--chainsaw-man",
+                sourceId = "mangalib",
+                sourceName = "MangaLib",
+                mangaId = "7965--chainsaw-man",
+                title = "Человек-бензопила",
+                altTitle = "Chainsaw Man",
+                coverUrl = "https://img/csm.jpg",
+                languageCode = "ru",
+                categoryKey = LibraryCategory.READING.key,
+                inLibrary = true
+            )
+        )
+        val index = LibraryStatusIndex(lib)
+        val senkuroSearchItem = MangaItem(
+            sourceId = "senkuro",
+            sourceName = "Senkuro",
+            id = "MANGA:999",
+            title = "Человек-бензопила",
+            altTitle = "Chainsaw Man / チェンソーマン",
+            coverUrl = "https://img/senkuro.jpg",
+            language = MangaLanguage.RU
+        )
+        assertEquals(LibraryCategory.READING, index.findCategory(senkuroSearchItem))
+    }
+
+    @Test
+    fun windowSnapDetectsEdgesCornersAndMagneticBounds() {
+        val wa = Rectangle(0, 0, 1920, 1040)
+        assertEquals(WindowSnapZone.MAXIMIZE, detectWindowSnapZone(960, 2, wa))
+        assertEquals(WindowSnapZone.LEFT_HALF, detectWindowSnapZone(3, 500, wa))
+        assertEquals(WindowSnapZone.RIGHT_HALF, detectWindowSnapZone(1916, 500, wa))
+        assertEquals(WindowSnapZone.TOP_LEFT, detectWindowSnapZone(2, 20, wa))
+        assertEquals(WindowSnapZone.BOTTOM_RIGHT, detectWindowSnapZone(1918, 1020, wa))
+        assertEquals(WindowSnapZone.NONE, detectWindowSnapZone(500, 500, wa))
+
+        val leftHalf = computeSnapBounds(WindowSnapZone.LEFT_HALF, wa)
+        assertEquals(Rectangle(0, 0, 960, 1040), leftHalf)
+
+        val snapped = applyMagneticEdgeSnap(x = 8, y = 10, width = 1000, height = 700, workArea = wa)
+        assertEquals(0, snapped.x)
+        assertEquals(0, snapped.y)
     }
 }

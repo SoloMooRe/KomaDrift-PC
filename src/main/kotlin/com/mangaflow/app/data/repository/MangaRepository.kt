@@ -165,6 +165,9 @@ class MangaRepository(
 
     fun observeLibraryManga(uniqueKey: String): Flow<LibraryMangaEntity?> = libraryDao.observeManga(uniqueKey)
 
+    fun observeAllProgress(): Flow<List<ChapterProgressEntity>> =
+        progressDao.observeAll()
+
     fun observeProgressForManga(mangaKey: String): Flow<List<ChapterProgressEntity>> =
         progressDao.observeForManga(mangaKey)
 
@@ -602,13 +605,63 @@ class MangaRepository(
     }
 
     /**
+     * Read-only probe of a chapter (typically the first chapter on MangaDetailsScreen) to check
+     * whether it is paid / locked / has no readable pages. Never mutates library or progress state.
+     */
+    suspend fun isChapterLockedOrPaidOnSource(chapter: ChapterItem): Boolean {
+        if (chapter.isPaid) return true
+        if (preferences.offlineOnlyMode.value) return false
+        val source = sourceRegistry.getById(chapter.sourceId) ?: return false
+        val isRanobe = chapter.contentType == ContentType.RANOBE || source.info.contentType == ContentType.RANOBE
+        return try {
+            if (isRanobe) {
+                source.getChapterText(chapter).isEmpty()
+            } else {
+                val preferredServer = preferences.getImageServer(chapter.sourceId)
+                source.getChapterPages(chapter, preferredServer).isEmpty()
+            }
+        } catch (e: Exception) {
+            val msg = (e.message ?: "").lowercase()
+            msg.contains("402") || msg.contains("403") || msg.contains("401") ||
+                msg.contains("paid") || msg.contains("плат") || msg.contains("подпис") ||
+                msg.contains("доступ") || msg.contains("купи") || msg.contains("закрыт")
+        }
+    }
+
+    /**
+     * Manually toggles a chapter's read flag (useful especially when automatic tracking is disabled).
+     */
+    suspend fun setChapterReadManual(
+        mangaKey: String,
+        chapter: ChapterItem,
+        isRead: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        val prev = progressDao.getProgress(chapter.uniqueKey)
+        progressDao.upsert(
+            ChapterProgressEntity(
+                chapterKey = chapter.uniqueKey,
+                mangaKey = mangaKey,
+                chapterId = chapter.id,
+                lastPage = prev?.lastPage ?: 0,
+                totalPages = prev?.totalPages ?: 0,
+                isRead = isRead,
+                updatedAt = now
+            )
+        )
+    }
+
+    /**
      * Automatically adds an opened title to Library under "Читаю" (or moves from "В планах" to "Читаю"),
      * records the last opened/read chapter, and keeps every previously read chapter preserved.
+     * Skipped completely when [AppPreferences.disableAutoTracking] is enabled.
      */
     suspend fun markChapterOpened(
         mangaKey: String,
         chapter: ChapterItem
     ) {
+        if (preferences.disableAutoTracking.value) return
+
         val now = System.currentTimeMillis()
         val existing = libraryDao.getManga(mangaKey)
         val cachedDetails = detailsMemoryCache[mangaKey]
@@ -674,14 +727,33 @@ class MangaRepository(
         pageIndex: Int,
         totalPages: Int
     ) {
+        val autoDisabled = preferences.disableAutoTracking.value
         val now = System.currentTimeMillis()
+        val existing = progressDao.getProgress(chapter.uniqueKey)
+
+        if (autoDisabled) {
+            // Never auto-add to library, never auto-move to "Читаю", never auto-mark chapters as read.
+            // Only preserve existing manual read flag and store page resume position.
+            progressDao.upsert(
+                ChapterProgressEntity(
+                    chapterKey = chapter.uniqueKey,
+                    mangaKey = mangaKey,
+                    chapterId = chapter.id,
+                    lastPage = pageIndex,
+                    totalPages = totalPages,
+                    isRead = existing?.isRead ?: false,
+                    updatedAt = now
+                )
+            )
+            return
+        }
+
         // Mark chapter read once user opens/scrolls past 40% or last 2 pages; never unmark read chapters!
         val reachedThreshold = totalPages > 0 && (
             pageIndex >= (totalPages - 2).coerceAtLeast(0) ||
                 (totalPages <= 3) ||
                 (pageIndex.toFloat() / totalPages.toFloat() >= 0.5f)
             )
-        val existing = progressDao.getProgress(chapter.uniqueKey)
         progressDao.upsert(
             ChapterProgressEntity(
                 chapterKey = chapter.uniqueKey,

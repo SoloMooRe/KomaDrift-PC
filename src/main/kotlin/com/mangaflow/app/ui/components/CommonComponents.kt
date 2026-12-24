@@ -397,10 +397,16 @@ fun MangaGridCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (categoryBadge != null) {
+                                val (catBg, catFg) = when (categoryBadge) {
+                                    "Читаю" -> MaterialTheme.colorScheme.primary.copy(alpha = 0.94f) to Color.White
+                                    "Прочитано" -> MintSuccess.copy(alpha = 0.92f) to Color.Black
+                                    "Брошено" -> MaterialTheme.colorScheme.error.copy(alpha = 0.90f) to Color.White
+                                    else -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.92f) to Color.White
+                                }
                                 SmallBadge(
                                     text = categoryBadge,
-                                    containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.9f),
-                                    contentColor = Color.White
+                                    containerColor = catBg,
+                                    contentColor = catFg
                                 )
                             } else if (rating.isNotBlank()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -441,6 +447,22 @@ fun MangaGridCard(
                                         color = Color.Black,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else if (categoryBadge != null && rating.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = AmberWarn,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(
+                                        text = rating,
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }

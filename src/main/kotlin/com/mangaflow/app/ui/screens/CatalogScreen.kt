@@ -68,6 +68,7 @@ import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.MangaTypeFilter
+import com.mangaflow.app.data.repository.LibraryStatusIndex
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.data.repository.TitleGrouping
 import com.mangaflow.app.ui.components.CompactChip
@@ -92,6 +93,8 @@ fun CatalogScreen(
         repository.preferences.ranobeLanguage.collectAsState()
     }
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
+    val libraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
+    val libraryStatusIndex = remember(libraryItems) { LibraryStatusIndex(libraryItems) }
     val typeSources = remember(contentType) { repository.sourceRegistry.getInfoByType(contentType) }
     val enabledCountForType = remember(enabledSources, typeSources) {
         typeSources.count { it.id in enabledSources }
@@ -447,12 +450,14 @@ fun CatalogScreen(
                             } else {
                                 item.sourceName
                             }
+                            val syncedLibraryStatus = libraryStatusIndex.findCategory(item)?.labelRu
                             MangaGridCard(
                                 title = item.title,
                                 coverUrl = item.coverUrl,
                                 sourceBadge = badgeText,
                                 langBadge = item.language.badge,
                                 rating = item.rating,
+                                categoryBadge = syncedLibraryStatus,
                                 onClick = {
                                     repository.cacheManga(item)
                                     repository.saveCatalogCache(
