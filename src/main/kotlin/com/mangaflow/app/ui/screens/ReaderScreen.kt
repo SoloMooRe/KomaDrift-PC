@@ -1,0 +1,1630 @@
+package com.mangaflow.app.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TextDecrease
+import androidx.compose.material.icons.rounded.TextIncrease
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import coil3.PlatformContext
+import coil3.compose.SubcomposeAsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
+import com.mangaflow.app.data.model.ChapterContent
+import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ImageServerOption
+import com.mangaflow.app.data.model.NovelTheme
+import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.model.ReaderMode
+import com.mangaflow.app.data.repository.MangaRepository
+import com.mangaflow.app.ui.components.CompactChip
+import com.mangaflow.app.ui.components.SmallBadge
+import com.mangaflow.app.ui.theme.MintSuccess
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
+@Composable
+fun ReaderScreen(
+    mangaKey: String,
+    initialChapterId: String,
+    repository: MangaRepository,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onExitFullscreen: () -> Unit,
+    onBack: () -> Unit
+) {
+    val readerMode by repository.preferences.readerMode.collectAsState()
+    val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
+    val readerBrightness by repository.preferences.readerBrightness.collectAsState()
+    val readerPageWidthPercent by repository.preferences.readerPageWidthPercent.collectAsState()
+    val imageServersMap by repository.preferences.imageServers.collectAsState()
+    val novelFontSize by repository.preferences.novelFontSize.collectAsState()
+    val novelTheme by repository.preferences.novelTheme.collectAsState()
+    val libraryEntity by repository.observeLibraryManga(mangaKey).collectAsState(initial = null)
+    val progressList by repository.observeProgressForManga(mangaKey).collectAsState(initial = emptyList())
+
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+
+    var rawChapters by remember { mutableStateOf(repository.getCachedChapters(mangaKey)) }
+    var currentChapterId by remember { mutableStateOf(initialChapterId) }
+    var currentChapter by remember { mutableStateOf<ChapterItem?>(null) }
+    var availableServers by remember { mutableStateOf<List<ImageServerOption>>(emptyList()) }
+    var content by remember { mutableStateOf<ChapterContent?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var showReaderUi by remember { mutableStateOf(true) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var currentPageIndex by remember { mutableIntStateOf(0) }
+    var pagedZoom by remember { mutableFloatStateOf(1f) }
+    var pagedOffset by remember { mutableStateOf(Offset.Zero) }
+
+    val mangaTitle = libraryEntity?.title
+        ?: repository.getCachedManga(mangaKey)?.title
+        ?: "Читалка"
+
+    val readChapterIds = remember(progressList) {
+        progressList.filter { it.isRead }.map { it.chapterId }.toSet()
+    }
+
+    val currentSourceId = currentChapter?.sourceId.orEmpty()
+    val selectedServerId = imageServersMap[currentSourceId]
+
+    LaunchedEffect(Unit) {
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Throwable) {
+        }
+    }
+
+    LaunchedEffect(currentSourceId) {
+        availableServers = if (currentSourceId.isNotBlank()) {
+            repository.getAvailableImageServers(currentSourceId)
+        } else {
+            emptyList()
+        }
+    }
+
+    LaunchedEffect(mangaKey, currentChapterId, selectedServerId) {
+        val isServerSwitchReload = currentChapter?.id == currentChapterId && content != null
+        val pageBeforeReload = currentPageIndex
+        isLoading = true
+        errorMsg = null
+        pagedZoom = 1f
+        pagedOffset = Offset.Zero
+        try {
+            if (rawChapters.isEmpty()) {
+                val lang = repository.preferences.selectedLanguage.value
+                val d = repository.getMangaDetails(mangaKey, lang)
+                rawChapters = d.chapters
+            }
+            val target = rawChapters.firstOrNull { it.id == currentChapterId }
+                ?: throw IllegalStateException("Глава не найдена")
+            currentChapter = target
+
+            repository.markChapterOpened(mangaKey, target)
+
+            val loaded = repository.getChapterContent(target)
+            content = loaded
+            val totalItems = when (loaded) {
+                is ChapterContent.Pages -> loaded.pages.size
+                is ChapterContent.NovelText -> loaded.paragraphs.size
+            }
+            val restoredPage = if (isServerSwitchReload) pageBeforeReload else repository.getSavedPage(target.uniqueKey)
+            currentPageIndex = restoredPage.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+        } catch (e: Exception) {
+            errorMsg = e.message ?: "Ошибка загрузки главы"
+            content = null
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val sortedChapters = remember(rawChapters, currentChapter) {
+        val curScan = currentChapter?.scanlator.orEmpty()
+        val scoped = if (curScan.isNotBlank()) {
+            val same = rawChapters.filter { it.scanlator == curScan }
+            if (same.size > 1) same else rawChapters
+        } else {
+            rawChapters
+        }
+        scoped.sortedWith(
+            compareBy<ChapterItem>(
+                { it.volume.toDoubleOrNull() ?: Double.MAX_VALUE },
+                { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
+            )
+        )
+    }
+
+    val currentIdxInList = sortedChapters.indexOfFirst { it.id == currentChapterId }
+    val prevChapter: ChapterItem? = if (currentIdxInList > 0) sortedChapters[currentIdxInList - 1] else null
+    val nextChapter: ChapterItem? =
+        if (currentIdxInList in 0 until sortedChapters.lastIndex) sortedChapters[currentIdxInList + 1] else null
+
+    fun switchToChapter(target: ChapterItem, markCurrentFinished: Boolean) {
+        scope.launch {
+            val cur = currentChapter
+            val total = when (val c = content) {
+                is ChapterContent.Pages -> c.pages.size
+                is ChapterContent.NovelText -> c.paragraphs.size
+                null -> 0
+            }
+            if (markCurrentFinished && cur != null && total > 0) {
+                repository.saveReadingProgress(mangaKey, cur, total - 1, total)
+            }
+            currentChapterId = target.id
+        }
+    }
+
+    val isNovel = content is ChapterContent.NovelText
+    val isOfflineChapter = when (val c = content) {
+        is ChapterContent.Pages -> c.isOffline
+        is ChapterContent.NovelText -> c.isOffline
+        null -> false
+    }
+    val totalCount = when (val c = content) {
+        is ChapterContent.Pages -> c.pages.size
+        is ChapterContent.NovelText -> c.paragraphs.size
+        null -> 0
+    }
+
+    val readerBgColor = when {
+        isNovel && novelTheme == NovelTheme.SEPIA -> Color(0xFFF3E8D2)
+        readerDarkTheme -> Color(0xFF0E1015)
+        else -> Color(0xFFF7F8FC)
+    }
+    val barBgColor = if (readerDarkTheme) Color(0xF0141720) else Color(0xF2FFFFFF)
+    val barContentColor = if (readerDarkTheme) Color(0xFFF2F4FA) else Color(0xFF141720)
+    val barSubtleColor = if (readerDarkTheme) Color(0xFFA2AABF) else Color(0xFF5A6275)
+    val novelTextColor = when {
+        novelTheme == NovelTheme.SEPIA -> Color(0xFF3A2D1D)
+        readerDarkTheme -> Color(0xFFE6E8EE)
+        else -> Color(0xFF181B22)
+    }
+
+    val listState = rememberLazyListState()
+    val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagesList.size.coerceAtLeast(1) })
+    val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
+
+    fun navigatePagedDelta(delta: Int) {
+        if (pagesList.isEmpty()) return
+        val next = pagerState.currentPage + delta
+        if (next in pagesList.indices) {
+            pagedZoom = 1f
+            pagedOffset = Offset.Zero
+            scope.launch { pagerState.animateScrollToPage(next) }
+        } else if (next >= pagesList.size && nextChapter != null) {
+            switchToChapter(nextChapter, markCurrentFinished = true)
+        } else if (next < 0 && prevChapter != null) {
+            switchToChapter(prevChapter, markCurrentFinished = false)
+        }
+    }
+
+    LaunchedEffect(content, readerMode) {
+        if (totalCount > 0) {
+            val safe = currentPageIndex.coerceIn(0, totalCount - 1)
+            if (isVerticalMode) {
+                listState.scrollToItem(safe)
+            } else {
+                pagerState.scrollToPage(safe)
+            }
+        }
+    }
+
+    LaunchedEffect(listState, content, currentChapter, readerMode) {
+        if (isVerticalMode && totalCount > 0 && currentChapter != null) {
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
+                val clamped = idx.coerceIn(0, totalCount - 1)
+                currentPageIndex = clamped
+                repository.saveReadingProgress(mangaKey, currentChapter!!, clamped, totalCount)
+            }
+        }
+    }
+
+    LaunchedEffect(pagerState, content, currentChapter, readerMode) {
+        if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null) {
+            snapshotFlow { pagerState.currentPage }.collect { idx ->
+                currentPageIndex = idx
+                pagedZoom = 1f
+                pagedOffset = Offset.Zero
+                repository.saveReadingProgress(mangaKey, currentChapter!!, idx, pagesList.size)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(readerBgColor)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Escape -> {
+                        when {
+                            showChaptersSheet -> showChaptersSheet = false
+                            showSettingsSheet -> showSettingsSheet = false
+                            isFullscreen -> onExitFullscreen()
+                            else -> onBack()
+                        }
+                        true
+                    }
+                    Key.F11, Key.F -> {
+                        onToggleFullscreen()
+                        true
+                    }
+                    Key.H -> {
+                        showReaderUi = !showReaderUi
+                        true
+                    }
+                    Key.LeftBracket -> {
+                        prevChapter?.let { switchToChapter(it, markCurrentFinished = false) }
+                        true
+                    }
+                    Key.RightBracket -> {
+                        nextChapter?.let { switchToChapter(it, markCurrentFinished = true) }
+                        true
+                    }
+                    Key.DirectionRight, Key.D -> {
+                        if (isVerticalMode) {
+                            scope.launch { listState.animateScrollBy(480f) }
+                        } else {
+                            navigatePagedDelta(if (readerMode == ReaderMode.RTL) -1 else 1)
+                        }
+                        true
+                    }
+                    Key.DirectionLeft, Key.A -> {
+                        if (isVerticalMode) {
+                            scope.launch { listState.animateScrollBy(-480f) }
+                        } else {
+                            navigatePagedDelta(if (readerMode == ReaderMode.RTL) 1 else -1)
+                        }
+                        true
+                    }
+                    Key.Spacebar, Key.PageDown -> {
+                        if (isVerticalMode) {
+                            scope.launch { listState.animateScrollBy(620f) }
+                        } else {
+                            navigatePagedDelta(1)
+                        }
+                        true
+                    }
+                    Key.PageUp -> {
+                        if (isVerticalMode) {
+                            scope.launch { listState.animateScrollBy(-620f) }
+                        } else {
+                            navigatePagedDelta(-1)
+                        }
+                        true
+                    }
+                    Key.DirectionDown, Key.S -> {
+                        if (isVerticalMode) {
+                            scope.launch { listState.animateScrollBy(260f) }
+                            true
+                        } else false
+                    }
+                    Key.DirectionUp, Key.W -> {
+                        if (isVerticalMode) {
+                            scope.launch { listState.animateScrollBy(-260f) }
+                            true
+                        } else false
+                    }
+                    Key.Equals, Key.NumPadAdd -> {
+                        if (isNovel) {
+                            repository.preferences.setNovelFontSize(novelFontSize + 1)
+                        } else if (isVerticalMode) {
+                            repository.preferences.setReaderPageWidthPercent(readerPageWidthPercent + 5)
+                        } else {
+                            pagedZoom = (pagedZoom + 0.25f).coerceIn(1f, 3.5f)
+                        }
+                        true
+                    }
+                    Key.Minus, Key.NumPadSubtract -> {
+                        if (isNovel) {
+                            repository.preferences.setNovelFontSize(novelFontSize - 1)
+                        } else if (isVerticalMode) {
+                            repository.preferences.setReaderPageWidthPercent(readerPageWidthPercent - 5)
+                        } else {
+                            pagedZoom = (pagedZoom - 0.25f).coerceIn(1f, 3.5f)
+                            if (pagedZoom <= 1.01f) pagedOffset = Offset.Zero
+                        }
+                        true
+                    }
+                    Key.Zero, Key.NumPad0 -> {
+                        if (!isNovel && isVerticalMode) {
+                            repository.preferences.setReaderPageWidthPercent(72)
+                        } else {
+                            pagedZoom = 1f
+                            pagedOffset = Offset.Zero
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .onPointerEvent(PointerEventType.Scroll) { pointerEvent ->
+                if (pointerEvent.keyboardModifiers.isCtrlPressed) {
+                    val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                    if (deltaY != 0f) {
+                        if (isNovel) {
+                            repository.preferences.setNovelFontSize(novelFontSize + if (deltaY < 0) 1 else -1)
+                        } else if (isVerticalMode) {
+                            repository.preferences.setReaderPageWidthPercent(
+                                readerPageWidthPercent + if (deltaY < 0) 5 else -5
+                            )
+                        } else {
+                            pagedZoom = (pagedZoom + if (deltaY < 0) 0.2f else -0.2f).coerceIn(1f, 3.5f)
+                            if (pagedZoom <= 1.01f) pagedOffset = Offset.Zero
+                        }
+                    }
+                } else if (!isVerticalMode && pagedZoom <= 1.05f) {
+                    val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                    if (deltaY > 0.2f) navigatePagedDelta(1)
+                    else if (deltaY < -0.2f) navigatePagedDelta(-1)
+                }
+            }
+    ) {
+        when {
+            isLoading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(10.dp))
+                        Text("Загрузка главы...", color = barSubtleColor, fontSize = 13.5.sp)
+                    }
+                }
+            }
+
+            errorMsg != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMsg!!, color = barContentColor, fontSize = 14.5.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onBack) { Text("Назад") }
+                    }
+                }
+            }
+
+            content is ChapterContent.NovelText -> {
+                val novel = content as ChapterContent.NovelText
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            top = 72.dp,
+                            bottom = 96.dp,
+                            start = 28.dp,
+                            end = 28.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures(onTap = { showReaderUi = !showReaderUi })
+                            }
+                    ) {
+                        item {
+                            Text(
+                                text = novel.title,
+                                fontSize = (novelFontSize + 5).sp,
+                                lineHeight = (novelFontSize + 12).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = novelTextColor,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                        itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
+                            Text(
+                                text = paragraph,
+                                fontSize = novelFontSize.sp,
+                                lineHeight = (novelFontSize * 1.6f).sp,
+                                color = novelTextColor
+                            )
+                        }
+                        item {
+                            ChapterEndFooter(
+                                nextChapter = nextChapter,
+                                subtleColor = barSubtleColor,
+                                onNext = { switchToChapter(it, markCurrentFinished = true) }
+                            )
+                        }
+                    }
+                    VerticalScrollbar(
+                        adapter = rememberScrollbarAdapter(listState),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(end = 4.dp, top = 56.dp, bottom = 60.dp)
+                    )
+                }
+            }
+
+            content is ChapterContent.Pages -> {
+                val pages = (content as ChapterContent.Pages).pages
+                if (isVerticalMode) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val targetWidth = maxWidth * (readerPageWidthPercent / 100f)
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                            LazyColumn(
+                                state = listState,
+                                reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
+                                contentPadding = PaddingValues(top = 0.dp, bottom = 72.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        detectTapGestures(onTap = { showReaderUi = !showReaderUi })
+                                    }
+                            ) {
+                                itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
+                                    ReaderPageImage(
+                                        page = page,
+                                        fillHeight = false,
+                                        modifier = Modifier.width(targetWidth)
+                                    )
+                                }
+                                item {
+                                    ChapterEndFooter(
+                                        nextChapter = nextChapter,
+                                        subtleColor = barSubtleColor,
+                                        onNext = { switchToChapter(it, markCurrentFinished = true) }
+                                    )
+                                }
+                            }
+                            VerticalScrollbar(
+                                adapter = rememberScrollbarAdapter(listState),
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(end = 4.dp, top = 56.dp, bottom = 60.dp)
+                            )
+                        }
+                    }
+                } else {
+                    HorizontalPager(
+                        state = pagerState,
+                        reverseLayout = (readerMode == ReaderMode.RTL),
+                        userScrollEnabled = pagedZoom <= 1.05f,
+                        modifier = Modifier.fillMaxSize()
+                    ) { pageIdx ->
+                        DesktopZoomablePage(
+                            page = pages[pageIdx],
+                            zoom = pagedZoom,
+                            offset = pagedOffset,
+                            onZoomChange = { nextScale, nextOff ->
+                                pagedZoom = nextScale
+                                pagedOffset = nextOff
+                            },
+                            onLeftZoneClick = { navigatePagedDelta(if (readerMode == ReaderMode.RTL) 1 else -1) },
+                            onCenterClick = { showReaderUi = !showReaderUi },
+                            onRightZoneClick = { navigatePagedDelta(if (readerMode == ReaderMode.RTL) -1 else 1) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Software dimming overlay for Reader Brightness on PC (non-blocking)
+        val dimAlpha = ((1f - readerBrightness) * 0.78f).coerceIn(0f, 0.72f)
+        if (dimAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = dimAlpha))
+            )
+        }
+
+        // OVERLAY TOP BAR
+        AnimatedVisibility(
+            visible = showReaderUi,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Surface(
+                color = barBgColor,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Назад (Esc)",
+                                tint = barContentColor
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = mangaTitle,
+                                color = barContentColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = currentChapter?.displayTitle ?: "Загрузка...",
+                                    color = barSubtleColor,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isOfflineChapter) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = "Оффлайн",
+                                        tint = MintSuccess,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Quick PC shortcuts hint + chapter arrows + fullscreen button
+                        Text(
+                            text = "←/→ стр. • Ctrl+Колесо зум • F11 экран • Esc выход",
+                            color = barSubtleColor.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            modifier = Modifier.padding(end = 10.dp)
+                        )
+
+                        IconButton(
+                            enabled = prevChapter != null,
+                            onClick = { prevChapter?.let { switchToChapter(it, markCurrentFinished = false) } },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "Предыдущая глава ([)",
+                                tint = if (prevChapter != null) barContentColor else barSubtleColor.copy(alpha = 0.35f)
+                            )
+                        }
+                        IconButton(
+                            enabled = nextChapter != null,
+                            onClick = { nextChapter?.let { switchToChapter(it, markCurrentFinished = true) } },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Следующая глава (])",
+                                tint = if (nextChapter != null) barContentColor else barSubtleColor.copy(alpha = 0.35f)
+                            )
+                        }
+                        IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = "Полный экран (F11)",
+                                tint = barContentColor
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+                }
+            }
+        }
+
+        // OVERLAY BOTTOM BAR
+        AnimatedVisibility(
+            visible = showReaderUi && totalCount > 0,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = if (isNovel) {
+                            "${((currentPageIndex + 1) * 100 / totalCount.coerceAtLeast(1))}%"
+                        } else {
+                            "${currentPageIndex + 1} / $totalCount"
+                        },
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
+                Surface(
+                    color = barBgColor,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { showChaptersSheet = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                    contentDescription = "Список глав",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+
+                            SlimReaderSlider(
+                                value = currentPageIndex,
+                                maxIndex = (totalCount - 1).coerceAtLeast(0),
+                                activeColor = MaterialTheme.colorScheme.primary,
+                                inactiveColor = barSubtleColor.copy(alpha = 0.35f),
+                                onValueChange = { idx ->
+                                    currentPageIndex = idx
+                                    scope.launch {
+                                        if (isVerticalMode) {
+                                            listState.scrollToItem(idx)
+                                        } else {
+                                            pagerState.scrollToPage(idx)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 16.dp)
+                            )
+
+                            IconButton(
+                                onClick = { showSettingsSheet = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Настройки ридера",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // CHAPTERS DIALOG
+    if (showChaptersSheet) {
+        Dialog(onDismissRequest = { showChaptersSheet = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .widthIn(min = 420.dp, max = 560.dp)
+                    .heightIn(max = 560.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "Главы (${sortedChapters.size})", style = MaterialTheme.typography.titleMedium)
+                        IconButton(onClick = { showChaptersSheet = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                        }
+                    }
+                    HorizontalDivider()
+                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        items(sortedChapters, key = { it.uniqueKey }) { ch ->
+                            val isCurrent = ch.id == currentChapterId
+                            val isRead = ch.id in readChapterIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        showChaptersSheet = false
+                                        if (!isCurrent) switchToChapter(ch, markCurrentFinished = false)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isRead) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Прочитано",
+                                        tint = MintSuccess,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .padding(end = 6.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ch.displayTitle,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isRead) {
+                                        Text("Прочитано", fontSize = 11.sp, color = MintSuccess)
+                                    }
+                                }
+                                if (isCurrent) {
+                                    SmallBadge(
+                                        text = "Текущая",
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = Color.White
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // READER SETTINGS DIALOG
+    if (showSettingsSheet) {
+        Dialog(onDismissRequest = { showSettingsSheet = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier.widthIn(min = 440.dp, max = 560.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Настройки ридера", style = MaterialTheme.typography.titleMedium)
+                        IconButton(onClick = { showSettingsSheet = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                        }
+                    }
+
+                    if (!isNovel) {
+                        AnimatedReadingModeSelector(
+                            selectedMode = readerMode,
+                            onSelectMode = { repository.preferences.setReaderMode(it) }
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Размер шрифта", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { repository.preferences.setNovelFontSize(novelFontSize - 1) }) {
+                                    Icon(Icons.Rounded.TextDecrease, contentDescription = "Меньше")
+                                }
+                                Text("$novelFontSize", fontWeight = FontWeight.Bold)
+                                IconButton(onClick = { repository.preferences.setNovelFontSize(novelFontSize + 1) }) {
+                                    Icon(Icons.Rounded.TextIncrease, contentDescription = "Больше")
+                                }
+                            }
+                        }
+                    }
+
+                    // Desktop Webtoon page width slider
+                    if (!isNovel && isVerticalMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Ширина страниц", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text(
+                                    text = "$readerPageWidthPercent%",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            SlimReaderSlider(
+                                value = readerPageWidthPercent,
+                                minVal = 40,
+                                maxIndex = 100,
+                                activeColor = MaterialTheme.colorScheme.primary,
+                                inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                onValueChange = { pct ->
+                                    repository.preferences.setReaderPageWidthPercent(pct)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    // Reader Theme
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Тема ридера", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactChip(
+                                label = "Тёмная",
+                                selected = readerDarkTheme && (!isNovel || novelTheme != NovelTheme.SEPIA),
+                                onClick = {
+                                    repository.preferences.setReaderDarkTheme(true)
+                                    if (isNovel) repository.preferences.setNovelTheme(NovelTheme.DARK)
+                                }
+                            )
+                            CompactChip(
+                                label = "Светлая",
+                                selected = !readerDarkTheme && (!isNovel || novelTheme != NovelTheme.SEPIA),
+                                onClick = {
+                                    repository.preferences.setReaderDarkTheme(false)
+                                    if (isNovel) repository.preferences.setNovelTheme(NovelTheme.LIGHT)
+                                }
+                            )
+                            if (isNovel) {
+                                CompactChip(
+                                    label = "Сепия",
+                                    selected = novelTheme == NovelTheme.SEPIA,
+                                    onClick = {
+                                        repository.preferences.setReaderDarkTheme(false)
+                                        repository.preferences.setNovelTheme(NovelTheme.SEPIA)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Brightness dimming
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val brightnessPct = (readerBrightness * 100).toInt().coerceIn(15, 100)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Brightness6, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Яркость (затемнение)", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                text = "$brightnessPct%",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        SlimReaderSlider(
+                            value = brightnessPct,
+                            minVal = 15,
+                            maxIndex = 100,
+                            activeColor = MaterialTheme.colorScheme.primary,
+                            inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            onValueChange = { pct ->
+                                repository.preferences.setReaderBrightness(pct / 100f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // Image server selector
+                    if (!isNovel && availableServers.size > 1 && currentSourceId.isNotBlank()) {
+                        val activeServerId = selectedServerId?.takeIf { id -> availableServers.any { it.id == id } }
+                            ?: availableServers.firstOrNull { it.id == "compress" || it.id == "data-saver" || it.id == "primary" }?.id
+                            ?: availableServers.first().id
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Сервер изображений", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                availableServers.forEach { srv ->
+                                    CompactChip(
+                                        label = srv.label,
+                                        selected = activeServerId == srv.id,
+                                        onClick = {
+                                            if (activeServerId != srv.id) {
+                                                repository.preferences.setImageServer(currentSourceId, srv.id)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = prevChapter != null,
+                            onClick = {
+                                showSettingsSheet = false
+                                prevChapter?.let { switchToChapter(it, markCurrentFinished = false) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Пред. глава", fontSize = 12.5.sp)
+                        }
+                        Button(
+                            enabled = nextChapter != null,
+                            onClick = {
+                                showSettingsSheet = false
+                                nextChapter?.let { switchToChapter(it, markCurrentFinished = true) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("След. глава", fontSize = 12.5.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedReadingModeSelector(
+    selectedMode: ReaderMode,
+    onSelectMode: (ReaderMode) -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "reading_mode_anim")
+    val animProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "reading_mode_progress"
+    )
+
+    val activeCaption = when (selectedMode) {
+        ReaderMode.LTR -> "Слева направо"
+        ReaderMode.RTL -> "Справа налево"
+        ReaderMode.WEBTOON, ReaderMode.BOTTOM_TO_TOP -> "Вертикальный"
+    }
+
+    val containerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    val selectedTileBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val subtleColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val handOutlineColor = MaterialTheme.colorScheme.surface
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Режим чтения", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = activeCaption, fontSize = 12.sp, color = subtleColor)
+        }
+
+        Surface(
+            color = containerBg,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val options = listOf(
+                    ReaderMode.LTR to (selectedMode == ReaderMode.LTR),
+                    ReaderMode.WEBTOON to (selectedMode == ReaderMode.WEBTOON || selectedMode == ReaderMode.BOTTOM_TO_TOP),
+                    ReaderMode.RTL to (selectedMode == ReaderMode.RTL)
+                )
+                options.forEach { (mode, isSelected) ->
+                    val tileBg by animateColorAsState(
+                        targetValue = if (isSelected) selectedTileBg else Color.Transparent,
+                        label = "tile_bg_${mode.key}"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) primaryColor.copy(alpha = 0.55f) else Color.Transparent,
+                        label = "tile_border_${mode.key}"
+                    )
+                    Surface(
+                        color = tileBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = if (isSelected) BorderStroke(1.dp, borderColor) else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectMode(mode) }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            AnimatedModeGestureIcon(
+                                mode = mode,
+                                progress = animProgress,
+                                isSelected = isSelected,
+                                strokeColor = if (isSelected) onSurfaceColor else onSurfaceColor.copy(alpha = 0.78f),
+                                accentColor = if (isSelected) primaryColor else onSurfaceColor.copy(alpha = 0.85f),
+                                pageColor = subtleColor.copy(alpha = if (isSelected) 0.42f else 0.30f),
+                                handOutlineColor = handOutlineColor,
+                                modifier = Modifier.size(width = 74.dp, height = 52.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedModeGestureIcon(
+    mode: ReaderMode,
+    progress: Float,
+    isSelected: Boolean,
+    strokeColor: Color,
+    accentColor: Color,
+    pageColor: Color,
+    handOutlineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val handAlpha = when {
+        progress < 0.14f -> (progress / 0.14f).coerceIn(0f, 1f)
+        progress < 0.72f -> 1f
+        progress < 0.88f -> (1f - (progress - 0.72f) / 0.16f).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val rawSlide = when {
+        progress < 0.14f -> 0f
+        progress < 0.72f -> ((progress - 0.14f) / 0.58f).coerceIn(0f, 1f)
+        else -> 1f
+    }
+    val easedSlide = rawSlide * rawSlide * (3f - 2f * rawSlide)
+
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+
+        val phoneW = 21.dp.toPx()
+        val phoneH = 33.dp.toPx()
+        val phoneLeft = cx - phoneW / 2f
+        val phoneTop = cy - phoneH / 2f
+        val phoneRadius = 4.dp.toPx()
+        val strokeW = 1.8.dp.toPx()
+        val inset = 2.6.dp.toPx()
+
+        if (mode == ReaderMode.LTR || mode == ReaderMode.RTL) {
+            val sideW = 11.dp.toPx()
+            val sideH = 20.dp.toPx()
+            val sideTop = cy - sideH / 2f
+            val gap = 3.5.dp.toPx()
+            drawRoundRect(
+                color = pageColor,
+                topLeft = Offset(phoneLeft - gap - sideW, sideTop),
+                size = Size(sideW, sideH),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            )
+            drawRoundRect(
+                color = pageColor,
+                topLeft = Offset(phoneLeft + phoneW + gap, sideTop),
+                size = Size(sideW, sideH),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            )
+        }
+
+        val innerLeft = phoneLeft + inset
+        val innerTop = phoneTop + inset
+        val innerRight = phoneLeft + phoneW - inset
+        val innerBottom = phoneTop + phoneH - inset - 2.5.dp.toPx()
+        val innerW = innerRight - innerLeft
+        val innerH = innerBottom - innerTop
+
+        clipRect(innerLeft, innerTop, innerRight, innerBottom) {
+            val pageFill = if (isSelected) accentColor.copy(alpha = 0.28f) else pageColor.copy(alpha = 0.55f)
+            when (mode) {
+                ReaderMode.LTR -> {
+                    val shift = (0.35f - easedSlide * 0.70f) * innerW
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
+                        size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+                ReaderMode.RTL -> {
+                    val shift = (-0.20f + easedSlide * 0.70f) * innerW
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
+                        size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+                else -> {
+                    val shiftY = (0.35f - easedSlide * 0.75f) * innerH
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY),
+                        size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY + innerH * 0.78f),
+                        size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+            }
+        }
+
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = Offset(phoneLeft, phoneTop),
+            size = Size(phoneW, phoneH),
+            cornerRadius = CornerRadius(phoneRadius, phoneRadius),
+            style = Stroke(width = strokeW)
+        )
+        drawLine(
+            color = strokeColor.copy(alpha = 0.75f),
+            start = Offset(cx - 3.5.dp.toPx(), phoneTop + phoneH - 3.2.dp.toPx()),
+            end = Offset(cx + 3.5.dp.toPx(), phoneTop + phoneH - 3.2.dp.toPx()),
+            strokeWidth = 1.3.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+
+        val arrowColor = if (isSelected) strokeColor else strokeColor.copy(alpha = 0.85f)
+        val arrowStroke = 1.6.dp.toPx()
+        when (mode) {
+            ReaderMode.LTR -> {
+                val ax = phoneLeft - 6.dp.toPx()
+                val ay = cy
+                val len = 6.5.dp.toPx()
+                val head = 3.2.dp.toPx()
+                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax - len / 2f, ay), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax - len / 2f + head, ay - head), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax - len / 2f + head, ay + head), arrowStroke, StrokeCap.Round)
+            }
+            ReaderMode.RTL -> {
+                val ax = phoneLeft + phoneW + 6.dp.toPx()
+                val ay = cy
+                val len = 6.5.dp.toPx()
+                val head = 3.2.dp.toPx()
+                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax + len / 2f, ay), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax + len / 2f - head, ay - head), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax + len / 2f - head, ay + head), arrowStroke, StrokeCap.Round)
+            }
+            else -> {
+                val ax = cx + 4.5.dp.toPx()
+                val ay = phoneTop + 1.5.dp.toPx()
+                val len = 7.dp.toPx()
+                val head = 3.2.dp.toPx()
+                drawLine(arrowColor, Offset(ax, ay + len * 0.65f), Offset(ax, ay - len * 0.35f), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax, ay - len * 0.35f), Offset(ax - head, ay - len * 0.35f + head), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax, ay - len * 0.35f), Offset(ax + head, ay - len * 0.35f + head), arrowStroke, StrokeCap.Round)
+            }
+        }
+
+        if (handAlpha > 0.02f) {
+            val handPos = when (mode) {
+                ReaderMode.LTR -> Offset(cx + (7.dp.toPx() - easedSlide * 14.dp.toPx()), cy + 6.5.dp.toPx())
+                ReaderMode.RTL -> Offset(cx + (-7.dp.toPx() + easedSlide * 14.dp.toPx()), cy + 6.5.dp.toPx())
+                else -> Offset(cx + 7.5.dp.toPx(), cy + (7.5.dp.toPx() - easedSlide * 11.5.dp.toPx()))
+            }
+            val handAngle = when (mode) {
+                ReaderMode.LTR -> 16f
+                ReaderMode.RTL -> 20f
+                else -> -28f
+            }
+            drawPointingHand(
+                center = handPos,
+                angleDeg = handAngle,
+                fillColor = strokeColor.copy(alpha = handAlpha),
+                outlineColor = handOutlineColor.copy(alpha = handAlpha * 0.92f)
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawPointingHand(
+    center: Offset,
+    angleDeg: Float,
+    fillColor: Color,
+    outlineColor: Color
+) {
+    val u = 1.dp.toPx()
+    withTransform({
+        translate(left = center.x, top = center.y)
+        rotate(degrees = angleDeg, pivot = Offset.Zero)
+    }) {
+        val handPath = Path().apply {
+            moveTo(-1.3f * u, -1.5f * u)
+            lineTo(-1.3f * u, -8.2f * u)
+            quadraticTo(-1.3f * u, -9.8f * u, 0f, -9.8f * u)
+            quadraticTo(1.3f * u, -9.8f * u, 1.3f * u, -8.2f * u)
+            lineTo(1.3f * u, -2.6f * u)
+            cubicTo(2.9f * u, -3.1f * u, 3.6f * u, -1.7f * u, 3.6f * u, -0.4f * u)
+            cubicTo(5.1f * u, -0.7f * u, 5.7f * u, 0.7f * u, 5.6f * u, 2.0f * u)
+            cubicTo(6.9f * u, 2.0f * u, 7.2f * u, 3.5f * u, 6.6f * u, 5.2f * u)
+            quadraticTo(5.8f * u, 8.2f * u, 2.2f * u, 8.5f * u)
+            lineTo(-1.8f * u, 8.5f * u)
+            quadraticTo(-4.8f * u, 7.6f * u, -6.2f * u, 4.2f * u)
+            quadraticTo(-7.1f * u, 2.2f * u, -5.6f * u, 1.3f * u)
+            quadraticTo(-4.2f * u, 0.6f * u, -2.8f * u, 2.3f * u)
+            lineTo(-1.3f * u, 3.0f * u)
+            close()
+        }
+        drawPath(
+            path = handPath,
+            color = outlineColor,
+            style = Stroke(width = 2.2f * u, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        )
+        drawPath(path = handPath, color = fillColor)
+        val detailColor = outlineColor.copy(alpha = outlineColor.alpha * 0.7f)
+        drawLine(detailColor, Offset(-0.4f * u, 3.2f * u), Offset(-0.4f * u, 5.8f * u), 0.9f * u, StrokeCap.Round)
+        drawLine(detailColor, Offset(1.5f * u, 3.0f * u), Offset(1.5f * u, 5.6f * u), 0.9f * u, StrokeCap.Round)
+        drawLine(detailColor, Offset(3.3f * u, 3.2f * u), Offset(3.3f * u, 5.4f * u), 0.9f * u, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun SlimReaderSlider(
+    value: Int,
+    maxIndex: Int,
+    activeColor: Color,
+    inactiveColor: Color,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    minVal: Int = 0
+) {
+    var widthPx by remember { mutableIntStateOf(1) }
+    val span = (maxIndex - minVal).coerceAtLeast(1)
+    val fraction = ((value - minVal).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+
+    fun updateFromX(x: Float) {
+        val f = (x / widthPx.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        val next = (minVal + (f * span).roundToInt()).coerceIn(minVal, maxIndex)
+        onValueChange(next)
+    }
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .height(28.dp)
+            .onSizeChanged { widthPx = it.width }
+            .pointerInput(minVal, maxIndex) {
+                detectTapGestures { offset -> updateFromX(offset.x) }
+            }
+            .pointerInput(minVal, maxIndex) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    updateFromX(change.position.x)
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(inactiveColor)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(activeColor)
+        )
+        val thumbSizePx = with(LocalDensity.current) { 12.dp.toPx() }
+        val thumbOffsetX = fraction * (widthPx - thumbSizePx).coerceAtLeast(0f)
+        Box(
+            modifier = Modifier
+                .graphicsLayer { translationX = thumbOffsetX }
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(activeColor)
+        )
+    }
+}
+
+@Composable
+private fun ChapterEndFooter(
+    nextChapter: ChapterItem?,
+    subtleColor: Color,
+    onNext: (ChapterItem) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 32.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (nextChapter != null) {
+            Button(onClick = { onNext(nextChapter) }) {
+                Text("Следующая: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            Text("Конец доступных глав", color = subtleColor, fontSize = 13.5.sp)
+        }
+    }
+}
+
+@Composable
+private fun DesktopZoomablePage(
+    page: PageItem,
+    zoom: Float,
+    offset: Offset,
+    onZoomChange: (Float, Offset) -> Unit,
+    onLeftZoneClick: () -> Unit,
+    onCenterClick: () -> Unit,
+    onRightZoneClick: () -> Unit
+) {
+    var boxWidth by remember { mutableIntStateOf(1) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { boxWidth = it.width.coerceAtLeast(1) }
+            .pointerInput(zoom, boxWidth) {
+                detectTapGestures(
+                    onTap = { pos ->
+                        val ratio = pos.x / boxWidth.toFloat()
+                        when {
+                            zoom > 1.05f -> onCenterClick()
+                            ratio < 0.25f -> onLeftZoneClick()
+                            ratio > 0.75f -> onRightZoneClick()
+                            else -> onCenterClick()
+                        }
+                    },
+                    onDoubleTap = {
+                        if (zoom > 1.2f) {
+                            onZoomChange(1f, Offset.Zero)
+                        } else {
+                            onZoomChange(2.0f, Offset.Zero)
+                        }
+                    }
+                )
+            }
+            .pointerInput(zoom) {
+                if (zoom > 1.05f) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onZoomChange(zoom, offset + dragAmount)
+                    }
+                }
+            }
+            .graphicsLayer {
+                scaleX = zoom
+                scaleY = zoom
+                translationX = offset.x
+                translationY = offset.y
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        ReaderPageImage(
+            page = page,
+            fillHeight = true,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun ReaderPageImage(
+    page: PageItem,
+    fillHeight: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val request = remember(page) {
+        val builder = ImageRequest.Builder(PlatformContext.INSTANCE)
+            .data(if (!page.localPath.isNullOrBlank()) File(page.localPath) else page.imageUrl)
+        if (!page.referer.isNullOrBlank() && page.localPath.isNullOrBlank()) {
+            builder.httpHeaders(
+                NetworkHeaders.Builder()
+                    .set("Referer", page.referer)
+                    .build()
+            )
+        }
+        builder.build()
+    }
+
+    SubcomposeAsyncImage(
+        model = request,
+        contentDescription = "Страница ${page.index + 1}",
+        contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
+        modifier = modifier,
+        loading = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+        },
+        error = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .padding(16.dp)
+                    .background(Color(0xFF1A1D26), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Не удалось загрузить стр. ${page.index + 1}",
+                    color = Color.LightGray,
+                    fontSize = 13.5.sp
+                )
+            }
+        }
+    )
+}

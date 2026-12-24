@@ -1,0 +1,124 @@
+package com.mangaflow.app.data.network
+
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.mangaflow.app.data.local.AppPaths
+import com.mangaflow.app.data.local.AppPreferences
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
+import java.util.concurrent.TimeUnit
+
+object NetworkConstants {
+    const val USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+}
+
+class NetworkModule(
+    private val preferences: AppPreferences
+) {
+    val cookieJar = WebViewCookieJar()
+
+    private val headersInterceptor = Interceptor { chain ->
+        val original = chain.request()
+        val host = original.url.host.lowercase()
+        val builder = original.newBuilder()
+            .header("User-Agent", NetworkConstants.USER_AGENT)
+
+        when {
+            host.contains("cdnlibs.org") || host.contains("imglib.info") ||
+                host.contains("cdnrulib.link") || host.contains("hentaicdn.org") ||
+                host.contains("mangalib.me") || host.contains("hentailib.me") ||
+                host.contains("ranobelib.me") || host.contains("slashlib.me") -> {
+                val siteId = original.header("Site-Id")
+                val defaultRef = when (siteId) {
+                    "4" -> "https://hentailib.me/"
+                    "3" -> "https://ranobelib.me/"
+                    "2" -> "https://slashlib.me/"
+                    else -> if (host.contains("hentaicdn")) "https://hentailib.me/" else "https://mangalib.me/"
+                }
+                if (original.header("Referer") == null) builder.header("Referer", defaultRef)
+                if (original.header("Origin") == null && host.contains("api.")) {
+                    builder.header("Origin", defaultRef.trimEnd('/'))
+                }
+                val tokenSource = when (siteId) {
+                    "4" -> "hentailib"
+                    "3" -> "ranobelib"
+                    "2" -> "slashlib"
+                    else -> "mangalib"
+                }
+                val token = preferences.getBearerToken(tokenSource)
+                    .ifBlank { preferences.getBearerToken("mangalib") }
+                if (token.isNotBlank() && original.header("Authorization") == null) {
+                    builder.header("Authorization", "Bearer $token")
+                }
+            }
+            host.contains("remanga.org") || host.contains("reimg") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://remanga.org/")
+                val token = preferences.getBearerToken("remanga")
+                if (token.isNotBlank() && original.header("Authorization") == null) {
+                    builder.header("Authorization", "Bearer $token")
+                }
+            }
+            host.contains("mangadex.org") -> {
+                val token = preferences.getBearerToken("mangadex")
+                if (token.isNotBlank() && original.header("Authorization") == null) {
+                    builder.header("Authorization", "Bearer $token")
+                }
+            }
+            host.contains("zazaza.me") || host.contains("one-way.work") ||
+                host.contains("rmr.rocks") || host.contains("readmanga") ||
+                host.contains("selfmanga.live") || host.contains("seimanga.me") ||
+                host.contains("mintmanga") || host.contains("librebook.me") ||
+                host.contains("selflib.me") || host.contains("grouple.co") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://a.zazaza.me/")
+            }
+            host.contains("mangabuff.ru") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://mangabuff.ru/")
+            }
+            host.contains("mangapill.com") || host.contains("readdetectiveconan") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://mangapill.com/")
+            }
+            host.contains("weebcentral.com") || host.contains("compsci88.com") || host.contains("lowee.us") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://weebcentral.com/")
+            }
+            host.contains("freewebnovel.com") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://freewebnovel.com/")
+            }
+            host.contains("novelbin") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://novelbin.com/")
+            }
+        }
+
+        chain.proceed(builder.build())
+    }
+
+    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .addInterceptor(headersInterceptor)
+        .connectTimeout(14, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
+        .writeTimeout(18, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    val imageLoader: ImageLoader = ImageLoader.Builder(PlatformContext.INSTANCE)
+        .components {
+            add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+        }
+        .memoryCache {
+            MemoryCache.Builder()
+                .maxSizePercent(PlatformContext.INSTANCE, 0.25)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(AppPaths.imageCacheDir.toOkioPath())
+                .maxSizeBytes(400L * 1024L * 1024L)
+                .build()
+        }
+        .build()
+}

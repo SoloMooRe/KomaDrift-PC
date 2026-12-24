@@ -1,0 +1,22 @@
+# Gradle & Build outputs
+.gradle/
+build/
+out/
+dist/
+release/
+
+# Compiled / packaged artifacts
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.msi
+*.exe
+*.zip
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+local.properties
