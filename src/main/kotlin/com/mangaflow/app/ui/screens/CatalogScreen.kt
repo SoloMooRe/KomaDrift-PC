@@ -326,6 +326,12 @@ fun CatalogScreen(
         }
 
         if (sourceErrors.isNotEmpty() && !offlineOnly) {
+            val errorLine = if (sourceErrors.size == 1) {
+                val (srcName, errMsg) = sourceErrors.entries.first()
+                "$srcName: $errMsg"
+            } else {
+                "Не ответили: ${sourceErrors.keys.joinToString(", ")}"
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                 shape = RoundedCornerShape(8.dp),
@@ -334,10 +340,10 @@ fun CatalogScreen(
                     .padding(horizontal = 16.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "Не ответили: ${sourceErrors.keys.joinToString(", ")}",
+                    text = errorLine,
                     fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )

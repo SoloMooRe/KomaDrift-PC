@@ -37,6 +37,8 @@ private data class PersistedPrefs(
     val readerBrightness: Float = 1.0f,
     val readerPageWidthPercent: Int = 72,
     val readerImageZoom: Float = 1.0f,
+    val readerDisableSmoothing: Boolean = false,
+    val browserUserAgent: String = "",
     val imageServers: Map<String, String> = emptyMap(),
     val novelFontSize: Int = 18,
     val novelTheme: String = NovelTheme.DARK.key,
@@ -150,6 +152,9 @@ class AppPreferences(
 
     private val _readerImageZoom = MutableStateFlow(current.readerImageZoom.coerceIn(0.5f, 3.0f))
     val readerImageZoom: StateFlow<Float> = _readerImageZoom.asStateFlow()
+
+    private val _readerDisableSmoothing = MutableStateFlow(current.readerDisableSmoothing)
+    val readerDisableSmoothing: StateFlow<Boolean> = _readerDisableSmoothing.asStateFlow()
 
     private val _imageServers = MutableStateFlow(current.imageServers)
     val imageServers: StateFlow<Map<String, String>> = _imageServers.asStateFlow()
@@ -272,6 +277,20 @@ class AppPreferences(
         val clamped = ((zoom * 100f).toInt().coerceIn(50, 300)) / 100f
         _readerImageZoom.value = clamped
         update { it.copy(readerImageZoom = clamped) }
+    }
+
+    fun setReaderDisableSmoothing(disabled: Boolean) {
+        _readerDisableSmoothing.value = disabled
+        update { it.copy(readerDisableSmoothing = disabled) }
+    }
+
+    fun getBrowserUserAgent(): String = current.browserUserAgent
+
+    fun setBrowserUserAgent(ua: String) {
+        val clean = ua.trim()
+        if (clean.isNotBlank() && clean != current.browserUserAgent) {
+            update { it.copy(browserUserAgent = clean) }
+        }
     }
 
     fun getImageServer(sourceId: String): String? = _imageServers.value[sourceId]

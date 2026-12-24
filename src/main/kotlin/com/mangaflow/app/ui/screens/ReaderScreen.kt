@@ -104,6 +104,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -121,6 +122,7 @@ import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -182,6 +184,7 @@ fun ReaderScreen(
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val readerPageWidthPercent by repository.preferences.readerPageWidthPercent.collectAsState()
     val readerImageZoom by repository.preferences.readerImageZoom.collectAsState()
+    val readerDisableSmoothing by repository.preferences.readerDisableSmoothing.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
     val novelTheme by repository.preferences.novelTheme.collectAsState()
@@ -224,10 +227,13 @@ fun ReaderScreen(
     }
     var manualModeOverride by remember(mangaKey) { mutableStateOf<ReaderMode?>(null) }
 
-    // Browser-style middle-click autoscroll state (vertical mode)
+    // Browser-style middle-click autoscroll state (supports both click-toggle AND press-hold-release)
     var autoScrollActive by remember { mutableStateOf(false) }
     var autoScrollAnchor by remember { mutableStateOf(Offset.Zero) }
     var autoScrollPointer by remember { mutableStateOf(Offset.Zero) }
+    var middleButtonHeld by remember { mutableStateOf(false) }
+    var middlePressTimeMs by remember { mutableLongStateOf(0L) }
+    var middleDraggedWhileHeld by remember { mutableStateOf(false) }
 
     val mangaTitle = libraryEntity?.title
         ?: repository.getCachedManga(mangaKey)?.title
@@ -561,7 +567,9 @@ fun ReaderScreen(
                     else -> false
                 }
             }
-            // Browser-style middle-click autoscroll (press wheel to toggle, click/wheel/Esc to stop)
+            // Browser-style middle-click autoscroll:
+            // - Quick middle-click toggles continuous autoscroll ON/OFF
+            // - Holding middle button while moving scrolls until you release the wheel
             .onPointerEvent(PointerEventType.Press, pass = PointerEventPass.Initial) { pointerEvent ->
                 val canAutoScroll = isVerticalMode && !isLoading && errorMsg == null && !showChaptersSheet && !showSettingsSheet
                 if (canAutoScroll && pointerEvent.button == PointerButton.Tertiary) {
@@ -569,20 +577,37 @@ fun ReaderScreen(
                     pointerEvent.changes.forEach { it.consume() }
                     if (autoScrollActive) {
                         autoScrollActive = false
+                        middleButtonHeld = false
                     } else {
                         autoScrollAnchor = pos
                         autoScrollPointer = pos
+                        middlePressTimeMs = System.currentTimeMillis()
+                        middleDraggedWhileHeld = false
+                        middleButtonHeld = true
                         autoScrollActive = true
                     }
                 } else if (autoScrollActive) {
                     pointerEvent.changes.forEach { it.consume() }
                     autoScrollActive = false
+                    middleButtonHeld = false
                 }
             }
             .onPointerEvent(PointerEventType.Move, pass = PointerEventPass.Initial) { pointerEvent ->
                 if (autoScrollActive) {
                     pointerEvent.changes.firstOrNull()?.position?.let { pos ->
                         autoScrollPointer = pos
+                        if (middleButtonHeld && abs(pos.y - autoScrollAnchor.y) >= 18f) {
+                            middleDraggedWhileHeld = true
+                        }
+                    }
+                }
+            }
+            .onPointerEvent(PointerEventType.Release, pass = PointerEventPass.Initial) { pointerEvent ->
+                if (middleButtonHeld && (pointerEvent.button == PointerButton.Tertiary || !pointerEvent.buttons.isTertiaryPressed)) {
+                    middleButtonHeld = false
+                    val heldMs = System.currentTimeMillis() - middlePressTimeMs
+                    if (middleDraggedWhileHeld || heldMs >= 260L) {
+                        autoScrollActive = false
                     }
                 }
             }
@@ -788,6 +813,7 @@ fun ReaderScreen(
                                             ReaderPageImage(
                                                 page = page,
                                                 fillHeight = false,
+                                                filterQuality = if (readerDisableSmoothing) FilterQuality.None else FilterQuality.High,
                                                 modifier = Modifier.width(scaledWidth)
                                             )
                                         }
@@ -838,6 +864,7 @@ fun ReaderScreen(
                                 page = pages[pageIdx],
                                 zoom = readerImageZoom,
                                 offset = pagedOffset,
+                                filterQuality = if (readerDisableSmoothing) FilterQuality.None else FilterQuality.High,
                                 onZoomChange = { nextScale, nextOff ->
                                     setZoom(nextScale)
                                     pagedOffset = nextOff
@@ -1314,6 +1341,26 @@ fun ReaderScreen(
                                 inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                                 onValueChange = { pct -> setZoom(pct / 100f) },
                                 modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Disable image smoothing (sharp nearest-neighbor scaling)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Отключить сглаживание", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Чёткое масштабирование пиксель-в-пиксель без размытия",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = readerDisableSmoothing,
+                                onCheckedChange = { repository.preferences.setReaderDisableSmoothing(it) }
                             )
                         }
                     } else {
@@ -1831,6 +1878,7 @@ private fun DesktopZoomablePage(
     page: PageItem,
     zoom: Float,
     offset: Offset,
+    filterQuality: FilterQuality,
     onZoomChange: (Float, Offset) -> Unit,
     onLeftZoneClick: () -> Unit,
     onCenterClick: () -> Unit,
@@ -1874,6 +1922,7 @@ private fun DesktopZoomablePage(
         ReaderPageImage(
             page = page,
             fillHeight = true,
+            filterQuality = filterQuality,
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -1883,6 +1932,7 @@ private fun DesktopZoomablePage(
 private fun ReaderPageImage(
     page: PageItem,
     fillHeight: Boolean,
+    filterQuality: FilterQuality = FilterQuality.High,
     modifier: Modifier = Modifier
 ) {
     val request = remember(page) {
@@ -1902,6 +1952,7 @@ private fun ReaderPageImage(
         model = request,
         contentDescription = "Страница ${page.index + 1}",
         contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
+        filterQuality = filterQuality,
         modifier = modifier,
         loading = {
             Box(

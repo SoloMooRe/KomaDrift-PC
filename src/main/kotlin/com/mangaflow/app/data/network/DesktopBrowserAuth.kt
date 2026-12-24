@@ -40,7 +40,8 @@ data class BrowserAuthCapture(
     val cookies: List<CapturedCookie>,
     val bearerToken: String = "",
     val username: String = "",
-    val currentUrl: String = ""
+    val currentUrl: String = "",
+    val userAgent: String = ""
 )
 
 class ActiveBrowserLoginHandle {
@@ -383,7 +384,12 @@ class DesktopBrowserAuth(
                 }
                 "comx" -> {
                     val uid = cookieMap["dle_user_id"].orEmpty()
-                    uid.isNotBlank() && uid != "0" && uid != "deleted"
+                    (uid.isNotBlank() && uid != "0" && uid != "deleted") ||
+                        (!lowerUrl.contains("/_c?") && siteCookies.isNotEmpty() && lowerUrl.contains("com-x.life"))
+                }
+                "webofcomics" -> {
+                    val hasAntibot = cookieMap.keys.any { it.contains("antibot") || it.contains("dle_") || it.contains("phpsessid") }
+                    hasAntibot && (lowerUrl.contains("webofcomics.com") || lowerUrl.contains("webofcomics.top"))
                 }
                 else -> {
                     // For generic cookie sites, auto-detect if user left /login with a strong auth cookie
@@ -447,8 +453,8 @@ class DesktopBrowserAuth(
         var browserCdp: CdpClient? = null
 
         try {
-            // Wait up to 10s for CDP endpoint to come online
-            val browserWsUrl = waitForBrowserWsUrl(port, process, handle)
+            // Wait up to 10s for CDP endpoint to come online (captures browser WebSocket URL + exact User-Agent)
+            val versionInfo = waitForBrowserVersionInfo(port, process, handle)
                 ?: return@withContext if (handle.isCancelRequested()) {
                     Result.failure(InterruptedException("Вход отменён"))
                 } else {
@@ -458,6 +464,7 @@ class DesktopBrowserAuth(
                         )
                     )
                 }
+            val (browserWsUrl, browserUserAgent) = versionInfo
 
             handle.attach(process, browserWsUrl)
             browserCdp = CdpClient(cdpHttpClient, browserWsUrl)
@@ -506,7 +513,7 @@ class DesktopBrowserAuth(
                 }
 
                 val capture = runCatching {
-                    captureCurrentState(port, browserCdp, expandedDomains)
+                    captureCurrentState(port, browserCdp, expandedDomains, browserUserAgent)
                 }.getOrNull()
 
                 if (capture != null) {
@@ -530,7 +537,7 @@ class DesktopBrowserAuth(
                         if (sourceId in LIB_SOURCE_IDS && enriched.username.isBlank()) {
                             // Give the SPA one more second to settle if token wasn't accepted yet
                             delay(900L)
-                            val retry = runCatching { captureCurrentState(port, browserCdp, expandedDomains) }.getOrNull()
+                            val retry = runCatching { captureCurrentState(port, browserCdp, expandedDomains, browserUserAgent) }.getOrNull()
                             val retryEnriched = if (retry != null) enrichCaptureWithApiProfile(sourceId, retry) else enriched
                             if (retryEnriched.bearerToken.isNotBlank()) {
                                 return@withContext Result.success(retryEnriched)
@@ -579,26 +586,34 @@ class DesktopBrowserAuth(
                 "https://1.librebook.me",
                 "https://1.selflib.me"
             )).distinct()
+            "webofcomics" -> (cookieDomains + listOf(
+                "https://webofcomics.top",
+                "https://webofcomics.com"
+            )).distinct()
             else -> cookieDomains
         }
     }
 
-    private suspend fun waitForBrowserWsUrl(
+    private suspend fun waitForBrowserVersionInfo(
         port: Int,
         process: Process,
         handle: ActiveBrowserLoginHandle
-    ): String? {
+    ): Pair<String, String>? {
         repeat(40) {
             if (!process.isAlive || handle.isCancelRequested()) return null
-            val ws = runCatching {
+            val info = runCatching {
                 val req = Request.Builder().url("http://127.0.0.1:$port/json/version").get().build()
                 cdpHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) null
-                    else JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject.str("webSocketDebuggerUrl")
-                        .takeIf { it.isNotBlank() }
+                    else {
+                        val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                        val ws = obj.str("webSocketDebuggerUrl")
+                        val ua = obj.str("User-Agent")
+                        if (ws.isNotBlank()) ws to ua else null
+                    }
                 }
             }.getOrNull()
-            if (ws != null) return ws
+            if (info != null) return info
             delay(250L)
         }
         return null
@@ -696,7 +711,8 @@ class DesktopBrowserAuth(
     private suspend fun captureCurrentState(
         port: Int,
         browserCdp: CdpClient,
-        targetDomains: List<String>
+        targetDomains: List<String>,
+        browserUserAgent: String = ""
     ): BrowserAuthCapture {
         val allCookies = fetchAllCookies(browserCdp)
         val siteCookies = filterCookiesForDomains(allCookies, targetDomains)
@@ -747,7 +763,8 @@ class DesktopBrowserAuth(
             cookies = siteCookies,
             bearerToken = bearerToken,
             username = username,
-            currentUrl = currentUrl
+            currentUrl = currentUrl,
+            userAgent = browserUserAgent
         )
     }
 

@@ -906,6 +906,9 @@ class MangaRepository(
     }
 
     fun saveBrowserAuthCapture(sourceId: String, capture: BrowserAuthCapture): String {
+        if (capture.userAgent.isNotBlank()) {
+            preferences.setBrowserUserAgent(capture.userAgent)
+        }
         val importedCount = cookieJar.importCapturedCookies(capture.cookies)
         val cleanToken = capture.bearerToken.trim()
         val displayLabel = capture.username.ifBlank {

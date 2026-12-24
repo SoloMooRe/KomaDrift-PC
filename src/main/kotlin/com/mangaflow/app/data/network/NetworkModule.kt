@@ -25,8 +25,9 @@ class NetworkModule(
     private val headersInterceptor = Interceptor { chain ->
         val original = chain.request()
         val host = original.url.host.lowercase()
+        val activeUserAgent = preferences.getBrowserUserAgent().ifBlank { NetworkConstants.USER_AGENT }
         val builder = original.newBuilder()
-            .header("User-Agent", NetworkConstants.USER_AGENT)
+            .header("User-Agent", activeUserAgent)
 
         when {
             host.contains("cdnlibs.org") || host.contains("imglib.info") ||
@@ -89,8 +90,8 @@ class NetworkModule(
             host.contains("com-x.life") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")
             }
-            host.contains("webofcomics.com") -> {
-                if (original.header("Referer") == null) builder.header("Referer", "https://webofcomics.com/")
+            host.contains("webofcomics.com") || host.contains("webofcomics.top") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://webofcomics.top/")
             }
             host.contains("mangapill.com") || host.contains("readdetectiveconan") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangapill.com/")
