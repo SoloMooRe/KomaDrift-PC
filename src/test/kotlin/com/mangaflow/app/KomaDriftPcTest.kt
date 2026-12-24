@@ -252,5 +252,19 @@ class KomaDriftPcTest {
                 extractedToken = ""
             )
         )
+
+        val vivaldi = DesktopBrowserAuth.extractExeFromShellCommand(
+            "\"C:\\Users\\Moore\\AppData\\Local\\Vivaldi\\Application\\vivaldi.exe\" --single-argument %1"
+        )
+        assertNotNull(vivaldi)
+        assertEquals("vivaldi.exe", vivaldi!!.name)
+        assertTrue(DesktopBrowserAuth.isChromiumBrowserExe(vivaldi))
+        assertEquals("Vivaldi (по умолчанию)", DesktopBrowserAuth.friendlyBrowserName(vivaldi, isDefault = true))
+
+        val firefox = DesktopBrowserAuth.extractExeFromShellCommand(
+            "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\""
+        )
+        assertNotNull(firefox)
+        assertFalse(DesktopBrowserAuth.isChromiumBrowserExe(firefox!!))
     }
 }

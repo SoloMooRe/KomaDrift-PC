@@ -818,6 +818,7 @@ class MangaRepository(
             if (source != null) {
                 cookieJar.clearCookiesForDomains(source.cookieDomains())
             }
+            browserAuth.markSiteLoggedOut(id)
             preferences.clearSourceAuth(id)
         }
     }

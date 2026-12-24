@@ -89,27 +89,113 @@ class DesktopBrowserAuth(
         .writeTimeout(5, TimeUnit.SECONDS)
         .build()
 
+    private val pendingCookieClearSources = ConcurrentHashMap.newKeySet<String>()
+
+    fun markSiteLoggedOut(sourceId: String) {
+        pendingCookieClearSources.add(sourceId)
+    }
+
     companion object {
         private val LIB_SOURCE_IDS = setOf("mangalib", "ranobelib", "hentailib", "slashlib")
         private val GROUPLE_SOURCE_IDS = setOf("readmanga", "seimanga", "selfmanga", "mintmanga", "librebook", "selflib")
+        private val NON_CHROMIUM_EXES = setOf(
+            "firefox.exe",
+            "waterfox.exe",
+            "librewolf.exe",
+            "zen.exe",
+            "floorp.exe",
+            "palemoon.exe",
+            "basilisk.exe",
+            "seamonkey.exe",
+            "iexplore.exe"
+        )
 
+        fun extractExeFromShellCommand(command: String): File? {
+            val trimmed = command.trim()
+            if (trimmed.isBlank()) return null
+            val path = if (trimmed.startsWith("\"")) {
+                val endQuote = trimmed.indexOf('"', 1)
+                if (endQuote > 1) trimmed.substring(1, endQuote) else null
+            } else {
+                val exeMatch = Regex("^(.+?\\.exe)(?:\\s|$)", RegexOption.IGNORE_CASE).find(trimmed)
+                exeMatch?.groupValues?.getOrNull(1)
+            }
+            return path?.trim()?.takeIf { it.isNotBlank() }?.let { File(it) }
+        }
+
+        fun isChromiumBrowserExe(file: File): Boolean {
+            val exeName = file.name.lowercase()
+            if (!exeName.endsWith(".exe")) return false
+            return exeName !in NON_CHROMIUM_EXES
+        }
+
+        fun friendlyBrowserName(file: File, isDefault: Boolean = false): String {
+            val exe = file.name.lowercase()
+            val full = file.absolutePath.lowercase()
+            val base = when {
+                exe == "vivaldi.exe" || "vivaldi" in full -> "Vivaldi"
+                exe == "msedge.exe" -> "Microsoft Edge"
+                exe == "chrome.exe" && "google" in full -> "Google Chrome"
+                exe == "brave.exe" || "brave" in full -> "Brave"
+                "yandex" in full -> "Yandex Browser"
+                exe == "opera.exe" || "opera" in full -> "Opera"
+                exe == "arc.exe" -> "Arc"
+                exe == "thorium.exe" -> "Thorium"
+                exe == "chromium.exe" -> "Chromium"
+                exe == "centbrowser.exe" || "centbrowser" in full -> "Cent Browser"
+                else -> file.nameWithoutExtension.replaceFirstChar { it.uppercaseChar() }
+            }
+            return if (isDefault) "$base (по умолчанию)" else base
+        }
+
+        fun findDefaultSystemBrowser(): File? {
+            val progId = queryRegistryValue(
+                "HKCU\\SOFTWARE\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+                "ProgId"
+            ) ?: queryRegistryValue(
+                "HKCU\\SOFTWARE\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice",
+                "ProgId"
+            ) ?: return null
+
+            val command = queryRegistryDefaultValue("HKCR\\$progId\\shell\\open\\command")
+                ?: queryRegistryDefaultValue("HKCU\\SOFTWARE\\Classes\\$progId\\shell\\open\\command")
+                ?: queryRegistryDefaultValue("HKLM\\SOFTWARE\\Classes\\$progId\\shell\\open\\command")
+                ?: return null
+
+            val exe = extractExeFromShellCommand(command) ?: return null
+            return exe.takeIf { it.isFile }
+        }
+
+        /**
+         * Resolves the browser to use for automated CDP login:
+         * 1. First prefers the user's Windows default browser (if Chromium-based: Vivaldi, Chrome, Edge, Brave, Yandex, Opera, etc.).
+         * 2. Falls back to any installed Chromium browser on the system (e.g. if default browser is Firefox).
+         */
         fun findChromiumBrowser(): Pair<String, File>? {
+            // 1. User's Windows default browser first!
+            val defaultExe = findDefaultSystemBrowser()
+            if (defaultExe != null && isChromiumBrowserExe(defaultExe)) {
+                return friendlyBrowserName(defaultExe, isDefault = true) to defaultExe
+            }
+
+            // 2. Fallback to installed Chromium browsers
             val programFiles = System.getenv("ProgramFiles").orEmpty()
             val programFilesX86 = System.getenv("ProgramFiles(x86)").orEmpty()
             val localAppData = System.getenv("LOCALAPPDATA").orEmpty()
 
             val candidates = listOf(
-                "Microsoft Edge" to "$programFilesX86\\Microsoft\\Edge\\Application\\msedge.exe",
-                "Microsoft Edge" to "$programFiles\\Microsoft\\Edge\\Application\\msedge.exe",
-                "Microsoft Edge" to "$localAppData\\Microsoft\\Edge\\Application\\msedge.exe",
                 "Google Chrome" to "$programFiles\\Google\\Chrome\\Application\\chrome.exe",
                 "Google Chrome" to "$programFilesX86\\Google\\Chrome\\Application\\chrome.exe",
                 "Google Chrome" to "$localAppData\\Google\\Chrome\\Application\\chrome.exe",
+                "Vivaldi" to "$localAppData\\Vivaldi\\Application\\vivaldi.exe",
+                "Vivaldi" to "$programFiles\\Vivaldi\\Application\\vivaldi.exe",
+                "Yandex Browser" to "$localAppData\\Yandex\\YandexBrowser\\Application\\browser.exe",
                 "Brave" to "$programFiles\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
                 "Brave" to "$localAppData\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-                "Yandex Browser" to "$localAppData\\Yandex\\YandexBrowser\\Application\\browser.exe",
-                "Vivaldi" to "$localAppData\\Vivaldi\\Application\\vivaldi.exe",
-                "Opera" to "$localAppData\\Programs\\Opera\\opera.exe"
+                "Opera" to "$localAppData\\Programs\\Opera\\opera.exe",
+                "Microsoft Edge" to "$programFilesX86\\Microsoft\\Edge\\Application\\msedge.exe",
+                "Microsoft Edge" to "$programFiles\\Microsoft\\Edge\\Application\\msedge.exe",
+                "Microsoft Edge" to "$localAppData\\Microsoft\\Edge\\Application\\msedge.exe"
             )
 
             for ((name, path) in candidates) {
@@ -119,28 +205,43 @@ class DesktopBrowserAuth(
                 }
             }
 
-            // Fallback: check Windows Registry App Paths for msedge.exe / chrome.exe
+            // 3. Fallback: check Windows Registry App Paths
             val regTargets = listOf(
-                "Microsoft Edge" to "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe",
                 "Google Chrome" to "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe",
-                "Google Chrome" to "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"
+                "Google Chrome" to "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe",
+                "Microsoft Edge" to "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe"
             )
             for ((name, regKey) in regTargets) {
-                val resolved = queryRegistryDefaultValue(regKey)
+                val raw = queryRegistryDefaultValue(regKey)
+                val resolved = raw?.let { extractExeFromShellCommand(it) ?: File(it.trim().trim('"')) }
                 if (resolved != null && resolved.isFile) return name to resolved
             }
             return null
         }
 
-        private fun queryRegistryDefaultValue(regKey: String): File? {
+        private fun queryRegistryValue(regKey: String, valueName: String): String? {
+            return try {
+                val proc = ProcessBuilder("reg", "query", regKey, "/v", valueName)
+                    .redirectErrorStream(true)
+                    .start()
+                val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                proc.waitFor(2, TimeUnit.SECONDS)
+                val match = Regex("REG_(?:SZ|EXPAND_SZ)\\s+(.+)").find(out)
+                match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun queryRegistryDefaultValue(regKey: String): String? {
             return try {
                 val proc = ProcessBuilder("reg", "query", regKey, "/ve")
                     .redirectErrorStream(true)
                     .start()
                 val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
                 proc.waitFor(2, TimeUnit.SECONDS)
-                val match = Regex("REG_SZ\\s+(.+\\.exe)", RegexOption.IGNORE_CASE).find(out)
-                match?.groupValues?.getOrNull(1)?.trim()?.trim('"')?.let { File(it) }
+                val match = Regex("REG_(?:SZ|EXPAND_SZ)\\s+(.+)").find(out)
+                match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
             } catch (_: Throwable) {
                 null
             }
@@ -314,18 +415,20 @@ class DesktopBrowserAuth(
     ): Result<BrowserAuthCapture> = withContext(Dispatchers.IO) {
         val browser = findChromiumBrowser()
             ?: return@withContext Result.failure(
-                IllegalStateException("На ПК не найден Microsoft Edge или Google Chrome для встроенного окна входа.")
+                IllegalStateException("На ПК не найден подходящий браузер на базе Chromium (Chrome, Vivaldi, Edge, Brave, Yandex, Opera) для автоматического входа.")
             )
         val (browserName, browserExe) = browser
         val port = ServerSocket(0).use { it.localPort }
-        val profileDir = File(AppPaths.dataDir, "browser_auth_profile").apply { mkdirs() }
+        val browserProfileKey = browserExe.nameWithoutExtension.lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "default" }
+        val profileDir = File(AppPaths.dataDir, "browser_auth_profile/$browserProfileKey").apply { mkdirs() }
+        val needsFreshCookies = pendingCookieClearSources.remove(sourceId)
 
         onStatus("Запуск окна входа ($browserName)...")
 
         val process = try {
             ProcessBuilder(
                 browserExe.absolutePath,
-                "--app=about:blank",
+                "--app=$loginUrl",
                 "--remote-debugging-port=$port",
                 "--remote-allow-origins=*",
                 "--user-data-dir=${profileDir.absolutePath}",
@@ -359,20 +462,24 @@ class DesktopBrowserAuth(
             handle.attach(process, browserWsUrl)
             browserCdp = CdpClient(cdpHttpClient, browserWsUrl)
 
-            // Clear only the target site's previous cookies so switching accounts / re-login works cleanly
-            // while keeping user's Google/VK/Telegram OAuth sessions intact!
-            clearTargetSiteCookies(browserCdp, cookieDomains)
-
-            // Navigate the opened app window to loginUrl
-            val initialPageWs = findPrimaryPageTarget(port)?.second
-            if (initialPageWs != null) {
-                runCatching {
-                    val pageCdp = CdpClient(cdpHttpClient, initialPageWs)
-                    try {
-                        // Also clear localStorage on target page only after navigation if needed
-                        pageCdp.send("Page.navigate", JsonObject().apply { addProperty("url", loginUrl) })
-                    } finally {
-                        pageCdp.close()
+            // If user explicitly logged out of this site earlier, clear its old cookies & reload login page
+            // while keeping Google/VK/Telegram OAuth cookies intact.
+            if (needsFreshCookies) {
+                val expandedForClear = buildExpandedDomains(sourceId, cookieDomains)
+                clearTargetSiteCookies(browserCdp, expandedForClear)
+                val initialPageWs = waitForPrimaryPageTarget(port, process, handle)?.second
+                if (initialPageWs != null) {
+                    runCatching {
+                        val pageCdp = CdpClient(cdpHttpClient, initialPageWs)
+                        try {
+                            pageCdp.send(
+                                "Runtime.evaluate",
+                                JsonObject().apply { addProperty("expression", "try{localStorage.clear();}catch(e){}") }
+                            )
+                            pageCdp.send("Page.navigate", JsonObject().apply { addProperty("url", loginUrl) })
+                        } finally {
+                            pageCdp.close()
+                        }
                     }
                 }
             }
@@ -516,8 +623,25 @@ class DesktopBrowserAuth(
 
     private fun findPrimaryPageTarget(port: Int): Pair<String, String>? {
         val pages = listPageTargets(port)
-        return pages.firstOrNull { !it.first.startsWith("devtools://") && !it.first.startsWith("chrome-extension://") }
-            ?: pages.firstOrNull()
+        return pages.firstOrNull {
+            !it.first.startsWith("devtools://") &&
+                !it.first.startsWith("chrome-extension://") &&
+                !it.first.startsWith("chrome://vivaldi-webui/")
+        } ?: pages.firstOrNull()
+    }
+
+    private suspend fun waitForPrimaryPageTarget(
+        port: Int,
+        process: Process,
+        handle: ActiveBrowserLoginHandle
+    ): Pair<String, String>? {
+        repeat(20) {
+            if (!process.isAlive || handle.isCancelRequested()) return null
+            val target = findPrimaryPageTarget(port)
+            if (target != null) return target
+            delay(200L)
+        }
+        return null
     }
 
     private suspend fun clearTargetSiteCookies(browserCdp: CdpClient, targetDomains: List<String>) {
