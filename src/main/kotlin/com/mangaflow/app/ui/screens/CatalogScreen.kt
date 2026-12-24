@@ -69,6 +69,7 @@ import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.repository.MangaRepository
+import com.mangaflow.app.data.repository.TitleGrouping
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
@@ -146,8 +147,17 @@ fun CatalogScreen(
                     filter = catalogFilter
                 )
                 if (append) {
-                    val merged = (items + result.items).distinctBy { it.uniqueKey }
-                    val addedNew = merged.size > items.size
+                    val combinedRaw = (items + result.items)
+                    val merged = if (result.isGrouped) {
+                        val regrouped = TitleGrouping.groupByOriginalTitle(combinedRaw.flatMap { m ->
+                            if (m.groupedSources.isNotEmpty()) m.groupedSources else listOf(m)
+                        })
+                        regrouped.forEach { repository.cacheManga(it) }
+                        regrouped
+                    } else {
+                        combinedRaw.distinctBy { it.uniqueKey }
+                    }
+                    val addedNew = merged.size > items.size || result.items.isNotEmpty()
                     items = merged
                     sourceErrors = result.sourceErrors
                     if (addedNew) {
@@ -432,10 +442,15 @@ fun CatalogScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items, key = { it.uniqueKey }) { item ->
+                            val badgeText = if (item.groupedSources.size > 1) {
+                                "${item.sourceName} +${item.groupedSources.size - 1}"
+                            } else {
+                                item.sourceName
+                            }
                             MangaGridCard(
                                 title = item.title,
                                 coverUrl = item.coverUrl,
-                                sourceBadge = item.sourceName,
+                                sourceBadge = badgeText,
                                 langBadge = item.language.badge,
                                 rating = item.rating,
                                 onClick = {

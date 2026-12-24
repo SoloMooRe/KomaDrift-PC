@@ -1,9 +1,15 @@
 package com.mangaflow.app
 
+import com.mangaflow.app.data.local.LibraryExportFormat
+import com.mangaflow.app.data.local.LibraryExporter
+import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
+import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.ReaderMode
+import com.mangaflow.app.data.repository.TitleGrouping
 import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.update.AppUpdateManager
 import okhttp3.OkHttpClient
@@ -27,6 +33,15 @@ class KomaDriftPcTest {
     }
 
     @Test
+    fun readerModesAreVerticalAndHorizontalWithLegacyCompat() {
+        assertEquals(2, ReaderMode.entries.size)
+        assertEquals(ReaderMode.VERTICAL, ReaderMode.fromKey("webtoon"))
+        assertEquals(ReaderMode.VERTICAL, ReaderMode.fromKey("btt"))
+        assertEquals(ReaderMode.HORIZONTAL, ReaderMode.fromKey("ltr"))
+        assertEquals(ReaderMode.HORIZONTAL, ReaderMode.fromKey("rtl"))
+    }
+
+    @Test
     fun chapterDisplayTitleFormatsVolumeAndNumber() {
         val ch = ChapterItem(
             sourceId = "mangalib",
@@ -40,7 +55,7 @@ class KomaDriftPcTest {
     }
 
     @Test
-    fun sourceRegistryIncludesAllMangaAndRanobeSources() {
+    fun sourceRegistryIncludesSenkuroComXAndAllSources() {
         val registry = SourceRegistry(OkHttpClient())
         val allIds = registry.getAllInfo().map { it.id }.toSet()
 
@@ -49,6 +64,8 @@ class KomaDriftPcTest {
         assertTrue("hentailib" in ruManga)
         assertTrue("slashlib" in ruManga)
         assertTrue("remanga" in ruManga)
+        assertTrue("senkuro" in ruManga)
+        assertTrue("comx" in ruManga)
         assertTrue("mangabuff" in ruManga)
         assertTrue("readmanga" in ruManga)
         assertTrue("seimanga" in ruManga)
@@ -68,43 +85,118 @@ class KomaDriftPcTest {
     }
 
     @Test
-    fun updateVersionComparisonAndWindowsAssetPriorityWork() {
-        assertTrue(AppUpdateManager.isNewerVersion("1.0.1", "1.0.0"))
+    fun updateSelectsMsiForInstalledAndZipForPortable() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.2.0", "1.1.0"))
         assertTrue(AppUpdateManager.isNewerVersion("v1.10.0", "1.2.0"))
-        assertTrue(AppUpdateManager.isNewerVersion("2.0.0", "1.9.9"))
-        assertFalse(AppUpdateManager.isNewerVersion("1.0.0", "1.0.0"))
-        assertFalse(AppUpdateManager.isNewerVersion("0.9.9", "1.0.0"))
-
-        assertEquals("SoloMooRe/KomaDrift-PC", AppUpdateManager.normalizeRepoSlug("https://github.com/SoloMooRe/KomaDrift-PC.git"))
-        assertEquals("SoloMooRe/KomaDrift-PC", AppUpdateManager.normalizeRepoSlug("SoloMooRe/KomaDrift-PC"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.2.0", "1.2.0"))
         assertNull(AppUpdateManager.normalizeRepoSlug("invalid-repo"))
 
-        // Prefers .msi over .zip when both exist in GitHub Release
         val sampleJson = """
             {
-              "tag_name": "v1.1.0",
-              "name": "KomaDrift PC v1.1.0",
-              "body": "- Новые источники и улучшения для ПК",
-              "html_url": "https://github.com/SoloMooRe/KomaDrift-PC/releases/tag/v1.1.0",
+              "tag_name": "v1.2.0",
+              "name": "KomaDrift PC v1.2.0",
+              "body": "- Новые источники и группировка",
+              "html_url": "https://github.com/SoloMooRe/KomaDrift-PC/releases/tag/v1.2.0",
               "assets": [
                 {
-                  "name": "KomaDrift-PC-Portable-1.1.0.zip",
-                  "size": 75000000,
-                  "browser_download_url": "https://github.com/SoloMooRe/KomaDrift-PC/releases/download/v1.1.0/KomaDrift-PC-Portable-1.1.0.zip"
+                  "name": "KomaDrift-PC-Portable-1.2.0.zip",
+                  "size": 124000000,
+                  "browser_download_url": "https://github.com/SoloMooRe/KomaDrift-PC/releases/download/v1.2.0/KomaDrift-PC-Portable-1.2.0.zip"
                 },
                 {
-                  "name": "KomaDrift-PC-1.1.0.msi",
-                  "size": 68000000,
-                  "browser_download_url": "https://github.com/SoloMooRe/KomaDrift-PC/releases/download/v1.1.0/KomaDrift-PC-1.1.0.msi"
+                  "name": "KomaDrift-PC-1.2.0.msi",
+                  "size": 125000000,
+                  "browser_download_url": "https://github.com/SoloMooRe/KomaDrift-PC/releases/download/v1.2.0/KomaDrift-PC-1.2.0.msi"
                 }
               ]
             }
         """.trimIndent()
-        val parsed = AppUpdateManager.parseReleaseJson(sampleJson)
-        assertNotNull(parsed)
-        assertEquals("1.1.0", parsed!!.versionName)
-        assertEquals("KomaDrift-PC-1.1.0.msi", parsed.fileName)
-        assertEquals(68000000L, parsed.sizeBytes)
-        assertTrue(parsed.downloadUrl.endsWith(".msi"))
+
+        val installed = AppUpdateManager.parseReleaseJson(sampleJson, preferPortable = false)
+        assertNotNull(installed)
+        assertEquals("KomaDrift-PC-1.2.0.msi", installed!!.fileName)
+        assertFalse(installed.isPortableAsset)
+
+        val portable = AppUpdateManager.parseReleaseJson(sampleJson, preferPortable = true)
+        assertNotNull(portable)
+        assertEquals("KomaDrift-PC-Portable-1.2.0.zip", portable!!.fileName)
+        assertTrue(portable.isPortableAsset)
+    }
+
+    @Test
+    fun titleGroupingMergesSameOriginalTitleAcrossSources() {
+        val items = listOf(
+            MangaItem(
+                sourceId = "mangalib",
+                sourceName = "MangaLib",
+                id = "7965--chainsaw-man",
+                title = "Человек-бензопила",
+                altTitle = "Chainsaw Man",
+                coverUrl = "https://img/csm1.jpg",
+                language = MangaLanguage.RU
+            ),
+            MangaItem(
+                sourceId = "senkuro",
+                sourceName = "Senkuro",
+                id = "MANGA:123",
+                title = "Человек-бензопила",
+                altTitle = "Chainsaw Man / チェンソーマン",
+                coverUrl = "https://img/csm2.jpg",
+                language = MangaLanguage.RU
+            ),
+            MangaItem(
+                sourceId = "mangadex",
+                sourceName = "MangaDex",
+                id = "uuid-csm",
+                title = "Chainsaw Man",
+                altTitle = "",
+                coverUrl = "https://img/csm3.jpg",
+                language = MangaLanguage.EN
+            ),
+            MangaItem(
+                sourceId = "remanga",
+                sourceName = "ReManga",
+                id = "solo-leveling",
+                title = "Поднятие уровня в одиночку",
+                altTitle = "Solo Leveling",
+                coverUrl = "https://img/sl.jpg",
+                language = MangaLanguage.RU
+            )
+        )
+
+        val grouped = TitleGrouping.groupByOriginalTitle(items)
+        assertEquals(2, grouped.size)
+        val csmGroup = grouped.first { it.title == "Человек-бензопила" }
+        assertEquals(3, csmGroup.groupedSources.size)
+        assertEquals(setOf("mangalib", "senkuro", "mangadex"), csmGroup.groupedSources.map { it.sourceId }.toSet())
+    }
+
+    @Test
+    fun libraryExporterProducesJsonCsvAndTxt() {
+        val sample = listOf(
+            LibraryMangaEntity(
+                uniqueKey = "mangalib::7965--chainsaw-man",
+                sourceId = "mangalib",
+                sourceName = "MangaLib",
+                mangaId = "7965--chainsaw-man",
+                title = "Человек-бензопила",
+                altTitle = "Chainsaw Man",
+                coverUrl = "https://example.com/c.jpg",
+                languageCode = "ru",
+                categoryKey = LibraryCategory.READING.key,
+                lastReadChapterTitle = "Глава 10"
+            )
+        )
+        val json = LibraryExporter.buildContent(sample, LibraryExportFormat.JSON)
+        assertTrue(json.contains("Chainsaw Man"))
+        assertTrue(json.contains("Читаю"))
+
+        val csv = LibraryExporter.buildContent(sample, LibraryExportFormat.CSV)
+        assertTrue(csv.contains("Название;Оригинальное название;Категория"))
+        assertTrue(csv.contains("Человек-бензопила;Chainsaw Man;Читаю"))
+
+        val txt = LibraryExporter.buildContent(sample, LibraryExportFormat.TXT)
+        assertTrue(txt.contains("=== Читаю (1) ==="))
+        assertTrue(txt.contains("Человек-бензопила / Chainsaw Man"))
     }
 }

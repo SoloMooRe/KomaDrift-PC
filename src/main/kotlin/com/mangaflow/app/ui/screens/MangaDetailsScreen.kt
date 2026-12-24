@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,7 +42,10 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -77,6 +82,7 @@ import androidx.compose.ui.window.Dialog
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.DownloadStatus
 import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CategoryPickerSheet
@@ -88,6 +94,7 @@ import com.mangaflow.app.ui.theme.AmberWarn
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MangaDetailsScreen(
     mangaKey: String,
@@ -96,16 +103,23 @@ fun MangaDetailsScreen(
     onOpenReader: (mangaKey: String, chapterId: String) -> Unit
 ) {
     val selectedGlobalLang by repository.preferences.selectedLanguage.collectAsState()
-    val libraryEntity by repository.observeLibraryManga(mangaKey).collectAsState(initial = null)
-    val progressList by repository.observeProgressForManga(mangaKey).collectAsState(initial = emptyList())
-    val downloadedList by repository.observeDownloadsForManga(mangaKey).collectAsState(initial = emptyList())
+    var activeMangaKey by remember(mangaKey) { mutableStateOf(mangaKey) }
+
+    val libraryEntity by repository.observeLibraryManga(activeMangaKey).collectAsState(initial = null)
+    val progressList by repository.observeProgressForManga(activeMangaKey).collectAsState(initial = emptyList())
+    val downloadedList by repository.observeDownloadsForManga(activeMangaKey).collectAsState(initial = emptyList())
     val activeTasks by repository.downloadManager.activeTasks.collectAsState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var details by remember { mutableStateOf<MangaDetails?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var details by remember(mangaKey) { mutableStateOf<MangaDetails?>(null) }
+    var alternativeSources by remember(mangaKey) {
+        mutableStateOf(repository.getKnownAlternativeSources(mangaKey))
+    }
+    var switchedFromSource by remember(mangaKey) { mutableStateOf<String?>(null) }
+    var isLoading by remember(mangaKey) { mutableStateOf(true) }
+    var isSearchingSites by remember(mangaKey) { mutableStateOf(false) }
+    var errorMsg by remember(mangaKey) { mutableStateOf<String?>(null) }
     var expandDescription by remember { mutableStateOf(false) }
     var reverseOrder by remember { mutableStateOf(false) }
     var chapterLangFilter by remember { mutableStateOf(MangaLanguage.ALL) }
@@ -113,6 +127,7 @@ fun MangaDetailsScreen(
     var showCategorySheet by remember { mutableStateOf(false) }
     var showTranslatorSheet by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
+    var showSourceSwitcher by remember { mutableStateOf(false) }
 
     val readChapterIds = remember(progressList) {
         progressList.filter { it.isRead }.map { it.chapterId }.toSet()
@@ -121,12 +136,25 @@ fun MangaDetailsScreen(
         downloadedList.map { it.chapterKey }.toSet()
     }
 
-    fun loadDetails() {
+    fun loadDetails(targetKey: String, allowAutoFallback: Boolean) {
         scope.launch {
             isLoading = true
             errorMsg = null
+            if (!allowAutoFallback) {
+                switchedFromSource = null
+            }
             try {
-                details = repository.getMangaDetails(mangaKey, selectedGlobalLang)
+                val resolved = repository.getMangaDetailsWithAutoFallback(
+                    uniqueKey = targetKey,
+                    language = selectedGlobalLang,
+                    autoFallback = allowAutoFallback
+                )
+                activeMangaKey = resolved.activeMangaKey
+                details = resolved.details
+                alternativeSources = resolved.alternatives.ifEmpty { listOf(resolved.details.manga) }
+                switchedFromSource = resolved.switchedFromSource
+                selectedTranslator = null
+                chapterLangFilter = MangaLanguage.ALL
             } catch (e: Exception) {
                 errorMsg = e.message ?: "Не удалось загрузить информацию"
             } finally {
@@ -135,7 +163,10 @@ fun MangaDetailsScreen(
         }
     }
 
-    LaunchedEffect(mangaKey) { loadDetails() }
+    LaunchedEffect(mangaKey) {
+        activeMangaKey = mangaKey
+        loadDetails(mangaKey, allowAutoFallback = true)
+    }
 
     val translatorsWithCounts = remember(details) {
         details?.chapters.orEmpty()
@@ -188,7 +219,7 @@ fun MangaDetailsScreen(
         floatingActionButton = {
             if (continueChapter != null) {
                 ExtendedFloatingActionButton(
-                    onClick = { onOpenReader(mangaKey, continueChapter.id) },
+                    onClick = { onOpenReader(activeMangaKey, continueChapter.id) },
                     icon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                     text = {
                         Text(if (lastReadId != null) "Продолжить" else "Читать")
@@ -205,7 +236,15 @@ fun MangaDetailsScreen(
                         .padding(innerPadding),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Проверка доступности и загрузка глав...",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -222,7 +261,16 @@ fun MangaDetailsScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(errorMsg!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.5.sp)
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { loadDetails() }) { Text("Повторить") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { loadDetails(activeMangaKey, allowAutoFallback = true) }) {
+                                Text("Повторить")
+                            }
+                            if (alternativeSources.size > 1) {
+                                OutlinedButton(onClick = { showSourceSwitcher = true }) {
+                                    Text("Выбрать другой сайт")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -244,6 +292,47 @@ fun MangaDetailsScreen(
                             .widthIn(max = 1080.dp)
                             .fillMaxSize()
                     ) {
+                        if (!switchedFromSource.isNullOrBlank()) {
+                            item {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SwapHoriz,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "На $switchedFromSource нет доступных глав — автоматически переключено на ${d.manga.sourceName}",
+                                                fontSize = 12.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        TextButton(onClick = { showSourceSwitcher = true }) {
+                                            Text("Сменить", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             Row(
                                 modifier = Modifier
@@ -322,9 +411,9 @@ fun MangaDetailsScreen(
                                     }
 
                                     Spacer(Modifier.height(14.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Button(
                                             onClick = { showCategorySheet = true },
@@ -338,6 +427,20 @@ fun MangaDetailsScreen(
                                             Spacer(Modifier.width(6.dp))
                                             Text(
                                                 text = if (inLib) libraryEntity!!.category.labelRu else "В библиотеку",
+                                                fontSize = 13.sp
+                                            )
+                                        }
+
+                                        // Source Switcher button (always available inside title!)
+                                        OutlinedButton(
+                                            onClick = { showSourceSwitcher = true },
+                                            modifier = Modifier.height(38.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            val countSuffix = if (alternativeSources.size > 1) " (${alternativeSources.size})" else ""
+                                            Text(
+                                                text = "Сайт: ${d.manga.sourceName}$countSuffix",
                                                 fontSize = 13.sp
                                             )
                                         }
@@ -441,13 +544,23 @@ fun MangaDetailsScreen(
 
                         if (displayedChapters.isEmpty()) {
                             item {
-                                Box(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(24.dp),
-                                    contentAlignment = Alignment.Center
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Главы не найдены.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.5.sp)
+                                    Text(
+                                        text = "На сайте ${d.manga.sourceName} нет доступных глав.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.5.sp
+                                    )
+                                    OutlinedButton(onClick = { showSourceSwitcher = true }) {
+                                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Найти и открыть на другом сайте")
+                                    }
                                 }
                             }
                         } else {
@@ -467,7 +580,7 @@ fun MangaDetailsScreen(
                                             if (isLastRead) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
                                             else MaterialTheme.colorScheme.surface.copy(alpha = 0f)
                                         )
-                                        .clickable { onOpenReader(mangaKey, chapter.id) }
+                                        .clickable { onOpenReader(activeMangaKey, chapter.id) }
                                         .padding(horizontal = 10.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -602,11 +715,40 @@ fun MangaDetailsScreen(
         }
     }
 
+    // SOURCE SWITCHER DIALOG
+    if (showSourceSwitcher && details != null) {
+        val currentItem = details!!.manga
+        SourceSwitcherDialog(
+            currentKey = activeMangaKey,
+            sources = alternativeSources.ifEmpty { listOf(currentItem) },
+            isSearching = isSearchingSites,
+            onSearchAllSites = {
+                scope.launch {
+                    isSearchingSites = true
+                    try {
+                        alternativeSources = repository.discoverAlternativeSources(currentItem, selectedGlobalLang)
+                    } finally {
+                        isSearchingSites = false
+                    }
+                }
+            },
+            onSelectSource = { chosen ->
+                showSourceSwitcher = false
+                if (chosen.uniqueKey != activeMangaKey) {
+                    repository.cacheManga(chosen)
+                    activeMangaKey = chosen.uniqueKey
+                    loadDetails(chosen.uniqueKey, allowAutoFallback = false)
+                }
+            },
+            onDismiss = { showSourceSwitcher = false }
+        )
+    }
+
     if (showCategorySheet && details != null) {
         CategoryPickerSheet(
             currentCategory = libraryEntity?.takeIf { it.inLibrary }?.category,
             onSelectCategory = { cat -> scope.launch { repository.saveToLibrary(details!!, cat) } },
-            onRemove = { scope.launch { repository.removeFromLibrary(mangaKey) } },
+            onRemove = { scope.launch { repository.removeFromLibrary(activeMangaKey) } },
             onDismiss = { showCategorySheet = false }
         )
     }
@@ -635,6 +777,108 @@ fun MangaDetailsScreen(
             },
             onDismiss = { showDownloadSheet = false }
         )
+    }
+}
+
+@Composable
+private fun SourceSwitcherDialog(
+    currentKey: String,
+    sources: List<MangaItem>,
+    isSearching: Boolean,
+    onSearchAllSites: () -> Unit,
+    onSelectSource: (MangaItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .widthIn(min = 420.dp, max = 560.dp)
+                .heightIn(max = 560.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Выбор сайта для чтения", style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                    items(sources, key = { it.uniqueKey }) { item ->
+                        val selected = item.uniqueKey == currentKey
+                        ListItem(
+                            headlineContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = item.sourceName,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    SmallBadge(
+                                        text = item.language.badge,
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingContent = {
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                            modifier = Modifier.clickable { onSelectSource(item) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        enabled = !isSearching,
+                        onClick = onSearchAllSites
+                    ) {
+                        if (isSearching) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Ищем на сайтах...", fontSize = 12.5.sp)
+                        } else {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Найти на других сайтах", fontSize = 12.5.sp)
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Закрыть")
+                    }
+                }
+            }
+        }
     }
 }
 

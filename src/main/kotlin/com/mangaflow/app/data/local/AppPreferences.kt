@@ -19,7 +19,8 @@ private data class PersistedPrefs(
     val enabledSources: Set<String>? = null,
     val language: String = MangaLanguage.ALL.code,
     val ranobeLanguage: String = MangaLanguage.ALL.code,
-    val readerMode: String = ReaderMode.WEBTOON.key,
+    val readerMode: String = ReaderMode.VERTICAL.key,
+    val v4SenkuroComxMigrated: Boolean = false,
     val readerDarkTheme: Boolean = true,
     val readerBrightness: Float = 1.0f,
     val readerPageWidthPercent: Int = 72,
@@ -46,6 +47,8 @@ class AppPreferences(
     private val defaultEnabledMangaSources = setOf(
         "mangalib",
         "remanga",
+        "senkuro",
+        "comx",
         "mangabuff",
         "readmanga",
         "seimanga",
@@ -65,7 +68,7 @@ class AppPreferences(
     )
 
     private val allKnownSourceIds = listOf(
-        "mangalib", "hentailib", "slashlib", "remanga", "mangabuff",
+        "mangalib", "hentailib", "slashlib", "remanga", "senkuro", "comx", "mangabuff",
         "readmanga", "seimanga", "selfmanga", "mintmanga",
         "mangadex", "weebcentral", "mangapill",
         "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
@@ -73,10 +76,23 @@ class AppPreferences(
 
     private var current: PersistedPrefs = loadFromDisk()
 
-    private val _enabledSources = MutableStateFlow(
-        current.enabledSources ?: (defaultEnabledMangaSources + defaultEnabledRanobeSources)
-    )
+    private val _enabledSources = MutableStateFlow(loadInitialEnabledSources())
     val enabledSources: StateFlow<Set<String>> = _enabledSources.asStateFlow()
+
+    private fun loadInitialEnabledSources(): Set<String> {
+        val stored = current.enabledSources?.toMutableSet()
+        if (stored == null) {
+            val defaults = defaultEnabledMangaSources + defaultEnabledRanobeSources
+            update { it.copy(enabledSources = defaults, v4SenkuroComxMigrated = true) }
+            return defaults
+        }
+        if (!current.v4SenkuroComxMigrated) {
+            stored.add("senkuro")
+            stored.add("comx")
+            update { it.copy(enabledSources = stored, v4SenkuroComxMigrated = true) }
+        }
+        return stored.toSet()
+    }
 
     private val _selectedLanguage = MutableStateFlow(
         MangaLanguage.entries.firstOrNull { it.code == current.language } ?: MangaLanguage.ALL

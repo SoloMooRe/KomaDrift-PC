@@ -75,14 +75,14 @@ enum class LibraryCategory(val key: String, val labelRu: String) {
 }
 
 enum class ReaderMode(val key: String, val labelRu: String) {
-    WEBTOON("webtoon", "Сверху вниз (вебтун)"),
-    BOTTOM_TO_TOP("btt", "Снизу вверх"),
-    LTR("ltr", "Слева направо"),
-    RTL("rtl", "Справа налево");
+    VERTICAL("webtoon", "Вертикальный"),
+    HORIZONTAL("ltr", "Горизонтальный");
 
     companion object {
-        fun fromKey(key: String?): ReaderMode =
-            entries.firstOrNull { it.key == key } ?: WEBTOON
+        fun fromKey(key: String?): ReaderMode = when (key?.lowercase()) {
+            "ltr", "rtl", "horizontal" -> HORIZONTAL
+            else -> VERTICAL
+        }
     }
 }
 
@@ -128,7 +128,8 @@ data class MangaItem(
     val contentType: ContentType = ContentType.MANGA,
     val rating: String = "",
     val status: String = "",
-    val extraRef: String = ""
+    val extraRef: String = "",
+    val groupedSources: List<MangaItem> = emptyList()
 ) {
     val uniqueKey: String get() = "$sourceId::$id"
 }

@@ -143,22 +143,29 @@ fun AppUpdateDialogHost(
 
         is UpdateUiState.ReadyToInstall -> {
             val isZip = s.installerFile.name.endsWith(".zip", ignoreCase = true)
+            val canAutoPortable = isZip && updateManager.canAutoApplyPortableZip()
             AlertDialog(
                 onDismissRequest = { updateManager.dismissDialog() },
                 title = { Text("Обновление скачано") },
                 text = {
                     Text(
-                        text = if (isZip) {
-                            "Архив ${s.installerFile.name} скачан. Нажмите «Открыть папку», чтобы распаковать новую портативную версию."
-                        } else {
-                            "Установщик ${s.installerFile.name} готов к запуску. Приложение закроется и запустит мастер обновления Windows."
+                        text = when {
+                            canAutoPortable -> "Портативный архив ${s.installerFile.name} скачан. Нажмите «Обновить сейчас» — приложение закроется, автоматически заменит файлы новой версией и перезапустится."
+                            isZip -> "Архив ${s.installerFile.name} скачан. Нажмите «Открыть папку», чтобы распаковать новую портативную версию."
+                            else -> "Установщик ${s.installerFile.name} готов к запуску. Приложение закроется и запустит мастер обновления Windows."
                         },
                         fontSize = 13.sp
                     )
                 },
                 confirmButton = {
                     Button(onClick = { updateManager.launchInstallerAndExit(s.installerFile) }) {
-                        Text(if (isZip) "Открыть папку" else "Установить сейчас")
+                        Text(
+                            when {
+                                canAutoPortable -> "Обновить сейчас"
+                                isZip -> "Открыть папку"
+                                else -> "Установить сейчас"
+                            }
+                        )
                     }
                 },
                 dismissButton = {

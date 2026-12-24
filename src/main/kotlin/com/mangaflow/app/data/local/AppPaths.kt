@@ -202,4 +202,73 @@ object AppPaths {
         }
         return selected
     }
+
+    fun saveFileDialog(
+        defaultFileName: String,
+        filterDescription: String,
+        extension: String,
+        initialDir: File = dataDir
+    ): File? {
+        try {
+            val dirEsc = initialDir.absolutePath.replace("'", "''")
+            val nameEsc = defaultFileName.replace("'", "''")
+            val filterEsc = filterDescription.replace("'", "''")
+            val extEsc = extension.replace("'", "''")
+            val psScript = """
+                Add-Type -AssemblyName System.Windows.Forms
+                ${'$'}dlg = New-Object System.Windows.Forms.SaveFileDialog
+                ${'$'}dlg.Title = 'Экспорт библиотеки KomaDrift PC'
+                ${'$'}dlg.InitialDirectory = '$dirEsc'
+                ${'$'}dlg.FileName = '$nameEsc'
+                ${'$'}dlg.Filter = '$filterEsc|Все файлы (*.*)|*.*'
+                ${'$'}dlg.DefaultExt = '$extEsc'
+                ${'$'}dlg.AddExtension = ${'$'}true
+                ${'$'}owner = New-Object System.Windows.Forms.Form
+                ${'$'}owner.TopMost = ${'$'}true
+                if (${'$'}dlg.ShowDialog(${'$'}owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+                    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+                    Write-Output ${'$'}dlg.FileName
+                }
+                ${'$'}owner.Dispose()
+                ${'$'}dlg.Dispose()
+            """.trimIndent()
+            val proc = ProcessBuilder(
+                "powershell.exe",
+                "-NoProfile",
+                "-STA",
+                "-Command",
+                psScript
+            ).redirectErrorStream(true).start()
+            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+            val code = proc.waitFor()
+            if (code == 0 && output.isNotBlank()) {
+                return File(output.lines().last().trim())
+            }
+            if (code == 0 && output.isBlank()) {
+                return null
+            }
+        } catch (_: Throwable) {
+        }
+
+        var selected: File? = null
+        val task = Runnable {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
+            } catch (_: Throwable) {
+            }
+            val chooser = JFileChooser(initialDir).apply {
+                dialogTitle = "Экспорт библиотеки KomaDrift PC"
+                selectedFile = File(initialDir, defaultFileName)
+            }
+            if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                selected = chooser.selectedFile
+            }
+        }
+        if (EventQueue.isDispatchThread()) {
+            task.run()
+        } else {
+            EventQueue.invokeAndWait(task)
+        }
+        return selected
+    }
 }

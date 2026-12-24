@@ -27,7 +27,15 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class CatalogResult(
     val items: List<MangaItem>,
-    val sourceErrors: Map<String, String>
+    val sourceErrors: Map<String, String>,
+    val isGrouped: Boolean = false
+)
+
+data class ResolvedMangaDetails(
+    val details: MangaDetails,
+    val activeMangaKey: String,
+    val alternatives: List<MangaItem>,
+    val switchedFromSource: String? = null
 )
 
 data class CatalogCacheEntry(
@@ -58,6 +66,7 @@ class MangaRepository(
     private val detailsMemoryCache = ConcurrentHashMap<String, MangaDetails>()
     private val chaptersMemoryCache = ConcurrentHashMap<String, List<ChapterItem>>()
     private val catalogCache = ConcurrentHashMap<ContentType, CatalogCacheEntry>()
+    private val groupedAlternativesCache = ConcurrentHashMap<String, List<MangaItem>>()
 
     fun getValidCatalogCache(
         contentType: ContentType,
@@ -116,6 +125,25 @@ class MangaRepository(
 
     fun cacheManga(manga: MangaItem) {
         mangaMemoryCache[manga.uniqueKey] = manga
+        if (manga.groupedSources.size > 1) {
+            registerGroupedAlternatives(manga.groupedSources)
+        }
+    }
+
+    fun registerGroupedAlternatives(members: List<MangaItem>) {
+        val distinct = members.distinctBy { it.sourceId }
+        if (distinct.isEmpty()) return
+        distinct.forEach { m ->
+            mangaMemoryCache[m.uniqueKey] = m
+            groupedAlternativesCache[m.uniqueKey] = distinct
+        }
+    }
+
+    fun getKnownAlternativeSources(mangaKey: String): List<MangaItem> {
+        val fromCache = groupedAlternativesCache[mangaKey]
+        if (!fromCache.isNullOrEmpty()) return fromCache
+        val single = mangaMemoryCache[mangaKey] ?: return emptyList()
+        return listOf(single)
     }
 
     fun getCachedManga(uniqueKey: String): MangaItem? = mangaMemoryCache[uniqueKey]
@@ -172,7 +200,170 @@ class MangaRepository(
                 if (i < list.size) merged.add(list[i])
             }
         }
-        CatalogResult(merged, errors)
+
+        val shouldGroup = activeSources.size > 1
+        val finalItems = if (shouldGroup) {
+            val grouped = TitleGrouping.groupByOriginalTitle(merged)
+            grouped.forEach { item ->
+                cacheManga(item)
+                if (item.groupedSources.size > 1) {
+                    registerGroupedAlternatives(item.groupedSources)
+                }
+            }
+            grouped
+        } else {
+            merged.distinctBy { it.uniqueKey }
+        }
+        CatalogResult(finalItems, errors, isGrouped = shouldGroup)
+    }
+
+    /**
+     * Searches other enabled sources of the same ContentType for matching entries of [baseManga]
+     * by its original / display title.
+     */
+    suspend fun discoverAlternativeSources(
+        baseManga: MangaItem,
+        language: MangaLanguage
+    ): List<MangaItem> = coroutineScope {
+        val existing = getKnownAlternativeSources(baseManga.uniqueKey).ifEmpty { listOf(baseManga) }
+        val knownSourceIds = existing.map { it.sourceId }.toSet()
+        val enabledIds = preferences.enabledSources.value
+        val candidateSources = sourceRegistry.getActiveSources(enabledIds, language, baseManga.contentType)
+            .filter { it.info.id !in knownSourceIds }
+
+        if (candidateSources.isEmpty()) return@coroutineScope existing
+
+        val primaryQuery = TitleGrouping.primarySearchTerm(baseManga)
+        val secondaryQuery = baseManga.title.takeIf {
+            it.isNotBlank() && !it.equals(primaryQuery, ignoreCase = true)
+        }
+
+        val discovered = candidateSources.map { src ->
+            async {
+                try {
+                    val firstTry = src.search(primaryQuery, language, page = 1, filter = CatalogFilter())
+                    val match1 = firstTry.firstOrNull { TitleGrouping.titlesMatch(baseManga, it) }
+                    if (match1 != null) return@async match1
+
+                    if (secondaryQuery != null) {
+                        val secondTry = src.search(secondaryQuery, language, page = 1, filter = CatalogFilter())
+                        secondTry.firstOrNull { TitleGrouping.titlesMatch(baseManga, it) }
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        val combined = (existing + discovered).distinctBy { it.sourceId }
+        registerGroupedAlternatives(combined)
+        combined
+    }
+
+    /**
+     * Loads manga details for [uniqueKey]. If [autoFallback] is true and the current source
+     * fails or has 0 chapters, automatically checks other grouped / discovered sources and
+     * switches to the first source that actually has chapters available.
+     */
+    suspend fun getMangaDetailsWithAutoFallback(
+        uniqueKey: String,
+        language: MangaLanguage,
+        autoFallback: Boolean = true
+    ): ResolvedMangaDetails {
+        val dbEntity = libraryDao.getManga(uniqueKey)
+        val baseManga = mangaMemoryCache[uniqueKey] ?: dbEntity?.toMangaItem()
+        val offlineOnly = preferences.offlineOnlyMode.value
+
+        var primaryDetails: MangaDetails? = null
+        var primaryError: Exception? = null
+
+        try {
+            primaryDetails = getMangaDetails(uniqueKey, language)
+        } catch (e: Exception) {
+            primaryError = e
+        }
+
+        val knownAlts = getKnownAlternativeSources(uniqueKey).let { list ->
+            val currentItem = primaryDetails?.manga ?: baseManga
+            if (currentItem != null && list.none { it.sourceId == currentItem.sourceId }) {
+                listOf(currentItem) + list
+            } else {
+                list
+            }
+        }
+
+        if (primaryDetails != null && (primaryDetails.chapters.isNotEmpty() || !autoFallback || offlineOnly)) {
+            return ResolvedMangaDetails(
+                details = primaryDetails,
+                activeMangaKey = uniqueKey,
+                alternatives = knownAlts,
+                switchedFromSource = null
+            )
+        }
+
+        // Primary source failed or returned 0 chapters -> automatically try alternative sources!
+        val anchorManga = primaryDetails?.manga ?: baseManga
+        if (anchorManga != null && autoFallback && !offlineOnly) {
+            val triedKeys = mutableSetOf(uniqueKey)
+
+            // Phase 1: try already-grouped catalog alternatives first (fast, no search needed)
+            for (alt in knownAlts) {
+                if (!triedKeys.add(alt.uniqueKey)) continue
+                try {
+                    cacheManga(alt)
+                    val altDetails = getMangaDetails(alt.uniqueKey, language)
+                    if (altDetails.chapters.isNotEmpty()) {
+                        return ResolvedMangaDetails(
+                            details = altDetails,
+                            activeMangaKey = alt.uniqueKey,
+                            alternatives = knownAlts,
+                            switchedFromSource = anchorManga.sourceName
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            // Phase 2: discover across all other enabled sources by original title
+            val discoveredAlts = discoverAlternativeSources(anchorManga, language)
+            for (alt in discoveredAlts) {
+                if (!triedKeys.add(alt.uniqueKey)) continue
+                try {
+                    cacheManga(alt)
+                    val altDetails = getMangaDetails(alt.uniqueKey, language)
+                    if (altDetails.chapters.isNotEmpty()) {
+                        return ResolvedMangaDetails(
+                            details = altDetails,
+                            activeMangaKey = alt.uniqueKey,
+                            alternatives = discoveredAlts,
+                            switchedFromSource = anchorManga.sourceName
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            if (primaryDetails != null) {
+                return ResolvedMangaDetails(
+                    details = primaryDetails,
+                    activeMangaKey = uniqueKey,
+                    alternatives = discoveredAlts,
+                    switchedFromSource = null
+                )
+            }
+        }
+
+        if (primaryDetails != null) {
+            return ResolvedMangaDetails(
+                details = primaryDetails,
+                activeMangaKey = uniqueKey,
+                alternatives = knownAlts,
+                switchedFromSource = null
+            )
+        }
+        throw primaryError ?: IllegalStateException("Не удалось загрузить тайтл")
     }
 
     suspend fun getMangaDetails(uniqueKey: String, language: MangaLanguage): MangaDetails {
@@ -429,6 +620,18 @@ class MangaRepository(
 
     suspend fun getSavedPage(chapterKey: String): Int {
         return progressDao.getProgress(chapterKey)?.lastPage ?: 0
+    }
+
+    /**
+     * Returns the initial page when opening a chapter:
+     * - Starts at page 0 (Page 1) if unread, already completed, or previously left on the final page.
+     * - Resumes mid-chapter only if the user stopped in the middle of an unfinished chapter.
+     */
+    suspend fun getInitialPageForChapter(chapterKey: String, totalItems: Int): Int {
+        if (totalItems <= 1) return 0
+        val progress = progressDao.getProgress(chapterKey) ?: return 0
+        if (progress.isRead || progress.lastPage >= totalItems - 1) return 0
+        return progress.lastPage.coerceIn(0, totalItems - 1)
     }
 
     suspend fun directLogin(sourceId: String, username: String, password: String): Result<String> {

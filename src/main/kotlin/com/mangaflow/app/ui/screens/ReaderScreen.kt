@@ -42,10 +42,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -82,6 +84,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -177,12 +180,22 @@ fun ReaderScreen(
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    // Keyed chapter load version + initial page so switching chapters ALWAYS creates fresh scroll/pager state at Page 1!
+    var contentLoadVersion by remember { mutableIntStateOf(0) }
+    var initialPageForContent by remember { mutableIntStateOf(0) }
+    var forceFirstPageOnNextLoad by remember { mutableStateOf(false) }
+
     var showReaderUi by remember { mutableStateOf(true) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var pagedOffset by remember { mutableStateOf(Offset.Zero) }
     var lastWheelFlipMs by remember { mutableLongStateOf(0L) }
+    var viewportHeightPx by remember { mutableIntStateOf(800) }
+
+    // Active state refs updated by the keyed content subtree so keyboard/slider controls always target the live chapter
+    var activeListState by remember { mutableStateOf<LazyListState?>(null) }
+    var activePagerState by remember { mutableStateOf<PagerState?>(null) }
 
     val mangaTitle = libraryEntity?.title
         ?: repository.getCachedManga(mangaKey)?.title
@@ -213,9 +226,21 @@ fun ReaderScreen(
     LaunchedEffect(mangaKey, currentChapterId, selectedServerId) {
         val isServerSwitchReload = currentChapter?.id == currentChapterId && content != null
         val pageBeforeReload = currentPageIndex
+        val mustStartFromZero = forceFirstPageOnNextLoad
+        forceFirstPageOnNextLoad = false
+
+        // Clear old content BEFORE loading so old chapter's scroll state NEVER leaks into the new chapter!
+        if (!isServerSwitchReload) {
+            content = null
+            activeListState = null
+            activePagerState = null
+            currentPageIndex = 0
+            initialPageForContent = 0
+        }
         isLoading = true
         errorMsg = null
         pagedOffset = Offset.Zero
+
         try {
             if (rawChapters.isEmpty()) {
                 val lang = repository.preferences.selectedLanguage.value
@@ -229,13 +254,20 @@ fun ReaderScreen(
             repository.markChapterOpened(mangaKey, target)
 
             val loaded = repository.getChapterContent(target)
-            content = loaded
             val totalItems = when (loaded) {
                 is ChapterContent.Pages -> loaded.pages.size
                 is ChapterContent.NovelText -> loaded.paragraphs.size
             }
-            val restoredPage = if (isServerSwitchReload) pageBeforeReload else repository.getSavedPage(target.uniqueKey)
-            currentPageIndex = restoredPage.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+            val restoredPage = when {
+                isServerSwitchReload -> pageBeforeReload
+                mustStartFromZero -> 0
+                else -> repository.getInitialPageForChapter(target.uniqueKey, totalItems)
+            }.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+
+            initialPageForContent = restoredPage
+            currentPageIndex = restoredPage
+            contentLoadVersion += 1
+            content = loaded
         } catch (e: Exception) {
             errorMsg = e.message ?: "Ошибка загрузки главы"
             content = null
@@ -276,6 +308,7 @@ fun ReaderScreen(
             if (markCurrentFinished && cur != null && total > 0) {
                 repository.saveReadingProgress(mangaKey, cur, total - 1, total)
             }
+            forceFirstPageOnNextLoad = true
             currentChapterId = target.id
         }
     }
@@ -306,10 +339,8 @@ fun ReaderScreen(
         else -> Color(0xFF181B22)
     }
 
-    val listState = rememberLazyListState()
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagesList.size.coerceAtLeast(1) })
-    val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
+    val isVerticalMode = isNovel || readerMode == ReaderMode.VERTICAL
 
     fun setZoom(next: Float) {
         val clamped = next.coerceIn(0.50f, 3.00f)
@@ -317,47 +348,23 @@ fun ReaderScreen(
         if (clamped <= 1.01f) pagedOffset = Offset.Zero
     }
 
+    fun scrollVerticalByFraction(fraction: Float) {
+        val ls = activeListState ?: return
+        val px = (viewportHeightPx * fraction).coerceIn(-1200f, 1200f)
+        scope.launch { ls.animateScrollBy(px) }
+    }
+
     fun navigatePagedDelta(delta: Int) {
+        val ps = activePagerState ?: return
         if (pagesList.isEmpty()) return
-        val next = pagerState.currentPage + delta
+        val next = ps.currentPage + delta
         if (next in pagesList.indices) {
             pagedOffset = Offset.Zero
-            scope.launch { pagerState.animateScrollToPage(next) }
+            scope.launch { ps.animateScrollToPage(next) }
         } else if (next >= pagesList.size && nextChapter != null) {
             switchToChapter(nextChapter, markCurrentFinished = true)
         } else if (next < 0 && prevChapter != null) {
             switchToChapter(prevChapter, markCurrentFinished = false)
-        }
-    }
-
-    LaunchedEffect(content, readerMode) {
-        if (totalCount > 0) {
-            val safe = currentPageIndex.coerceIn(0, totalCount - 1)
-            if (isVerticalMode) {
-                listState.scrollToItem(safe)
-            } else {
-                pagerState.scrollToPage(safe)
-            }
-        }
-    }
-
-    LaunchedEffect(listState, content, currentChapter, readerMode) {
-        if (isVerticalMode && totalCount > 0 && currentChapter != null) {
-            snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
-                val clamped = idx.coerceIn(0, totalCount - 1)
-                currentPageIndex = clamped
-                repository.saveReadingProgress(mangaKey, currentChapter!!, clamped, totalCount)
-            }
-        }
-    }
-
-    LaunchedEffect(pagerState, content, currentChapter, readerMode) {
-        if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null) {
-            snapshotFlow { pagerState.currentPage }.collect { idx ->
-                currentPageIndex = idx
-                pagedOffset = Offset.Zero
-                repository.saveReadingProgress(mangaKey, currentChapter!!, idx, pagesList.size)
-            }
         }
     }
 
@@ -367,6 +374,7 @@ fun ReaderScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(readerBgColor)
+            .onSizeChanged { viewportHeightPx = it.height.coerceAtLeast(300) }
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
@@ -399,23 +407,23 @@ fun ReaderScreen(
                     }
                     Key.DirectionRight, Key.D -> {
                         if (isVerticalMode) {
-                            scope.launch { listState.animateScrollBy(480f) }
+                            scrollVerticalByFraction(0.75f)
                         } else {
-                            navigatePagedDelta(if (readerMode == ReaderMode.RTL) -1 else 1)
+                            navigatePagedDelta(1)
                         }
                         true
                     }
                     Key.DirectionLeft, Key.A -> {
                         if (isVerticalMode) {
-                            scope.launch { listState.animateScrollBy(-480f) }
+                            scrollVerticalByFraction(-0.75f)
                         } else {
-                            navigatePagedDelta(if (readerMode == ReaderMode.RTL) 1 else -1)
+                            navigatePagedDelta(-1)
                         }
                         true
                     }
                     Key.Spacebar, Key.PageDown -> {
                         if (isVerticalMode) {
-                            scope.launch { listState.animateScrollBy(620f) }
+                            scrollVerticalByFraction(0.80f)
                         } else {
                             navigatePagedDelta(1)
                         }
@@ -423,7 +431,7 @@ fun ReaderScreen(
                     }
                     Key.PageUp -> {
                         if (isVerticalMode) {
-                            scope.launch { listState.animateScrollBy(-620f) }
+                            scrollVerticalByFraction(-0.80f)
                         } else {
                             navigatePagedDelta(-1)
                         }
@@ -431,13 +439,13 @@ fun ReaderScreen(
                     }
                     Key.DirectionDown, Key.S -> {
                         if (isVerticalMode) {
-                            scope.launch { listState.animateScrollBy(260f) }
+                            scrollVerticalByFraction(0.35f)
                             true
                         } else false
                     }
                     Key.DirectionUp, Key.W -> {
                         if (isVerticalMode) {
-                            scope.launch { listState.animateScrollBy(-260f) }
+                            scrollVerticalByFraction(-0.35f)
                             true
                         } else false
                     }
@@ -466,7 +474,7 @@ fun ReaderScreen(
                     else -> false
                 }
             }
-            // Intercept Ctrl + Mouse Wheel in PointerEventPass.Initial and consume it BEFORE
+            // Intercept Ctrl + Mouse Wheel in PointerEventPass.Initial and consume BEFORE
             // LazyColumn / HorizontalPager ever receives the scroll delta!
             .onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { pointerEvent ->
                 val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
@@ -518,132 +526,211 @@ fun ReaderScreen(
 
             content is ChapterContent.NovelText -> {
                 val novel = content as ChapterContent.NovelText
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(
-                            top = 72.dp,
-                            bottom = 96.dp,
-                            start = 28.dp,
-                            end = 28.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
-                        modifier = Modifier
-                            .widthIn(max = 820.dp)
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(onTap = { showReaderUi = !showReaderUi })
+                val loadedChapter = currentChapter
+                key(currentChapterId, contentLoadVersion) {
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageForContent)
+                    LaunchedEffect(listState) { activeListState = listState }
+                    LaunchedEffect(listState, loadedChapter, novel) {
+                        if (loadedChapter != null && novel.paragraphs.isNotEmpty()) {
+                            snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
+                                val clamped = idx.coerceIn(0, novel.paragraphs.lastIndex)
+                                currentPageIndex = clamped
+                                repository.saveReadingProgress(mangaKey, loadedChapter, clamped, novel.paragraphs.size)
                             }
-                    ) {
-                        item {
-                            Text(
-                                text = novel.title,
-                                fontSize = (novelFontSize + 5).sp,
-                                lineHeight = (novelFontSize + 12).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = novelTextColor,
-                                modifier = Modifier.padding(bottom = 10.dp)
-                            )
-                        }
-                        itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
-                            Text(
-                                text = paragraph,
-                                fontSize = novelFontSize.sp,
-                                lineHeight = (novelFontSize * 1.6f).sp,
-                                color = novelTextColor
-                            )
-                        }
-                        item {
-                            ChapterEndFooter(
-                                nextChapter = nextChapter,
-                                subtleColor = barSubtleColor,
-                                onNext = { switchToChapter(it, markCurrentFinished = true) }
-                            )
                         }
                     }
-                    VerticalScrollbar(
-                        adapter = rememberScrollbarAdapter(listState),
+
+                    var novelBoxW by remember { mutableIntStateOf(1) }
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(end = 4.dp, top = 56.dp, bottom = 60.dp)
-                    )
+                            .fillMaxSize()
+                            .onSizeChanged { novelBoxW = it.width.coerceAtLeast(1) }
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = { pos ->
+                                        val ratio = pos.x / novelBoxW.toFloat()
+                                        when {
+                                            ratio < 0.26f -> scrollVerticalByFraction(-0.78f)
+                                            ratio > 0.74f -> scrollVerticalByFraction(0.78f)
+                                            else -> showReaderUi = !showReaderUi
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                top = 72.dp,
+                                bottom = 96.dp,
+                                start = 28.dp,
+                                end = 28.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
+                            modifier = Modifier
+                                .widthIn(max = 820.dp)
+                                .fillMaxSize()
+                        ) {
+                            item {
+                                Text(
+                                    text = novel.title,
+                                    fontSize = (novelFontSize + 5).sp,
+                                    lineHeight = (novelFontSize + 12).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = novelTextColor,
+                                    modifier = Modifier.padding(bottom = 10.dp)
+                                )
+                            }
+                            itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
+                                Text(
+                                    text = paragraph,
+                                    fontSize = novelFontSize.sp,
+                                    lineHeight = (novelFontSize * 1.6f).sp,
+                                    color = novelTextColor
+                                )
+                            }
+                            item {
+                                ChapterEndFooter(
+                                    nextChapter = nextChapter,
+                                    subtleColor = barSubtleColor,
+                                    onNext = { switchToChapter(it, markCurrentFinished = true) }
+                                )
+                            }
+                        }
+                        VerticalScrollbar(
+                            adapter = rememberScrollbarAdapter(listState),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(end = 4.dp, top = 56.dp, bottom = 60.dp)
+                        )
+                    }
                 }
             }
 
             content is ChapterContent.Pages -> {
                 val pages = (content as ChapterContent.Pages).pages
-                if (isVerticalMode) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val viewportWidth = maxWidth
-                        val baseWidth = viewportWidth * (readerPageWidthPercent / 100f)
-                        val scaledWidth = baseWidth * readerImageZoom
-                        val hScroll = rememberScrollState()
-                        val needsHScroll = scaledWidth > viewportWidth
+                val loadedChapter = currentChapter
+                key(currentChapterId, contentLoadVersion, readerMode) {
+                    if (isVerticalMode) {
+                        val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageForContent)
+                        LaunchedEffect(listState) {
+                            activeListState = listState
+                            activePagerState = null
+                        }
+                        LaunchedEffect(listState, loadedChapter, pages) {
+                            if (loadedChapter != null && pages.isNotEmpty()) {
+                                snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
+                                    val clamped = idx.coerceIn(0, pages.lastIndex)
+                                    currentPageIndex = clamped
+                                    repository.saveReadingProgress(mangaKey, loadedChapter, clamped, pages.size)
+                                }
+                            }
+                        }
 
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val viewportWidth = maxWidth
+                            val baseWidth = viewportWidth * (readerPageWidthPercent / 100f)
+                            val scaledWidth = baseWidth * readerImageZoom
+                            val hScroll = rememberScrollState()
+                            val needsHScroll = scaledWidth > viewportWidth
+                            var containerWidthPx by remember { mutableIntStateOf(1) }
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(if (needsHScroll) Modifier.horizontalScroll(hScroll) else Modifier),
+                                    .onSizeChanged { containerWidthPx = it.width.coerceAtLeast(1) }
+                                    .pointerInput(Unit) {
+                                        detectTapGestures(
+                                            onTap = { pos ->
+                                                val ratio = pos.x / containerWidthPx.toFloat()
+                                                when {
+                                                    ratio < 0.28f -> scrollVerticalByFraction(-0.78f)
+                                                    ratio > 0.72f -> scrollVerticalByFraction(0.78f)
+                                                    else -> showReaderUi = !showReaderUi
+                                                }
+                                            }
+                                        )
+                                    },
                                 contentAlignment = Alignment.TopCenter
                             ) {
-                                LazyColumn(
-                                    state = listState,
-                                    reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
-                                    contentPadding = PaddingValues(top = 0.dp, bottom = 72.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                Box(
                                     modifier = Modifier
-                                        .width(if (needsHScroll) scaledWidth else viewportWidth)
-                                        .fillMaxHeight()
-                                        .pointerInput(Unit) {
-                                            detectTapGestures(onTap = { showReaderUi = !showReaderUi })
-                                        }
+                                        .fillMaxSize()
+                                        .then(if (needsHScroll) Modifier.horizontalScroll(hScroll) else Modifier),
+                                    contentAlignment = Alignment.TopCenter
                                 ) {
-                                    itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
-                                        ReaderPageImage(
-                                            page = page,
-                                            fillHeight = false,
-                                            modifier = Modifier.width(scaledWidth)
-                                        )
-                                    }
-                                    item {
-                                        ChapterEndFooter(
-                                            nextChapter = nextChapter,
-                                            subtleColor = barSubtleColor,
-                                            onNext = { switchToChapter(it, markCurrentFinished = true) }
-                                        )
+                                    LazyColumn(
+                                        state = listState,
+                                        contentPadding = PaddingValues(top = 0.dp, bottom = 72.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .width(if (needsHScroll) scaledWidth else viewportWidth)
+                                            .fillMaxHeight()
+                                    ) {
+                                        itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
+                                            ReaderPageImage(
+                                                page = page,
+                                                fillHeight = false,
+                                                modifier = Modifier.width(scaledWidth)
+                                            )
+                                        }
+                                        item {
+                                            ChapterEndFooter(
+                                                nextChapter = nextChapter,
+                                                subtleColor = barSubtleColor,
+                                                onNext = { switchToChapter(it, markCurrentFinished = true) }
+                                            )
+                                        }
                                     }
                                 }
+                                VerticalScrollbar(
+                                    adapter = rememberScrollbarAdapter(listState),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .fillMaxHeight()
+                                        .padding(end = 4.dp, top = 56.dp, bottom = 60.dp)
+                                )
                             }
-                            VerticalScrollbar(
-                                adapter = rememberScrollbarAdapter(listState),
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .fillMaxHeight()
-                                    .padding(end = 4.dp, top = 56.dp, bottom = 60.dp)
+                        }
+                    } else {
+                        val pagerState = rememberPagerState(
+                            initialPage = initialPageForContent.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
+                            pageCount = { pages.size.coerceAtLeast(1) }
+                        )
+                        LaunchedEffect(pagerState) {
+                            activePagerState = pagerState
+                            activeListState = null
+                        }
+                        LaunchedEffect(pagerState, loadedChapter, pages) {
+                            if (loadedChapter != null && pages.isNotEmpty()) {
+                                snapshotFlow { pagerState.currentPage }.collect { idx ->
+                                    currentPageIndex = idx
+                                    pagedOffset = Offset.Zero
+                                    repository.saveReadingProgress(mangaKey, loadedChapter, idx, pages.size)
+                                }
+                            }
+                        }
+
+                        HorizontalPager(
+                            state = pagerState,
+                            userScrollEnabled = readerImageZoom <= 1.05f,
+                            modifier = Modifier.fillMaxSize()
+                        ) { pageIdx ->
+                            DesktopZoomablePage(
+                                page = pages[pageIdx],
+                                zoom = readerImageZoom,
+                                offset = pagedOffset,
+                                onZoomChange = { nextScale, nextOff ->
+                                    setZoom(nextScale)
+                                    pagedOffset = nextOff
+                                },
+                                onLeftZoneClick = { navigatePagedDelta(-1) },
+                                onCenterClick = { showReaderUi = !showReaderUi },
+                                onRightZoneClick = { navigatePagedDelta(1) }
                             )
                         }
-                    }
-                } else {
-                    HorizontalPager(
-                        state = pagerState,
-                        reverseLayout = (readerMode == ReaderMode.RTL),
-                        userScrollEnabled = readerImageZoom <= 1.05f,
-                        modifier = Modifier.fillMaxSize()
-                    ) { pageIdx ->
-                        DesktopZoomablePage(
-                            page = pages[pageIdx],
-                            zoom = readerImageZoom,
-                            offset = pagedOffset,
-                            onZoomChange = { nextScale, nextOff ->
-                                setZoom(nextScale)
-                                pagedOffset = nextOff
-                            },
-                            onLeftZoneClick = { navigatePagedDelta(if (readerMode == ReaderMode.RTL) 1 else -1) },
-                            onCenterClick = { showReaderUi = !showReaderUi },
-                            onRightZoneClick = { navigatePagedDelta(if (readerMode == ReaderMode.RTL) -1 else 1) }
-                        )
                     }
                 }
             }
@@ -731,7 +818,7 @@ fun ReaderScreen(
                         }
 
                         Text(
-                            text = "←/→ стр. • Ctrl+Колесо зум • F11 экран • Esc выход",
+                            text = "Клик слева/справа • Ctrl+Колесо зум • F11 • Esc",
                             color = barSubtleColor.copy(alpha = 0.78f),
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -836,9 +923,9 @@ fun ReaderScreen(
                                     currentPageIndex = idx
                                     scope.launch {
                                         if (isVerticalMode) {
-                                            listState.scrollToItem(idx)
+                                            activeListState?.scrollToItem(idx)
                                         } else {
-                                            pagerState.scrollToPage(idx)
+                                            activePagerState?.scrollToPage(idx)
                                         }
                                     }
                                 },
@@ -982,7 +1069,7 @@ fun ReaderScreen(
                             onSelectMode = { repository.preferences.setReaderMode(it) }
                         )
 
-                        // Image Zoom scaling control (works in ALL manga reading modes + Ctrl+Wheel)
+                        // Image Zoom scaling control (50-300%)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1054,7 +1141,6 @@ fun ReaderScreen(
                         }
                     }
 
-                    // Desktop Webtoon base page width slider
                     if (!isNovel && isVerticalMode) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -1065,7 +1151,7 @@ fun ReaderScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Ширина колонки вебтуна", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Ширина колонки", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Text(
                                     text = "$readerPageWidthPercent%",
@@ -1227,12 +1313,6 @@ private fun AnimatedReadingModeSelector(
         label = "reading_mode_progress"
     )
 
-    val activeCaption = when (selectedMode) {
-        ReaderMode.LTR -> "Слева направо"
-        ReaderMode.RTL -> "Справа налево"
-        ReaderMode.WEBTOON, ReaderMode.BOTTOM_TO_TOP -> "Вертикальный"
-    }
-
     val containerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
     val selectedTileBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f)
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -1247,7 +1327,7 @@ private fun AnimatedReadingModeSelector(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Режим чтения", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(text = activeCaption, fontSize = 12.sp, color = subtleColor)
+            Text(text = selectedMode.labelRu, fontSize = 12.sp, color = subtleColor)
         }
 
         Surface(
@@ -1259,14 +1339,11 @@ private fun AnimatedReadingModeSelector(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val options = listOf(
-                    ReaderMode.LTR to (selectedMode == ReaderMode.LTR),
-                    ReaderMode.WEBTOON to (selectedMode == ReaderMode.WEBTOON || selectedMode == ReaderMode.BOTTOM_TO_TOP),
-                    ReaderMode.RTL to (selectedMode == ReaderMode.RTL)
-                )
-                options.forEach { (mode, isSelected) ->
+                val options = listOf(ReaderMode.VERTICAL, ReaderMode.HORIZONTAL)
+                options.forEach { mode ->
+                    val isSelected = selectedMode == mode
                     val tileBg by animateColorAsState(
                         targetValue = if (isSelected) selectedTileBg else Color.Transparent,
                         label = "tile_bg_${mode.key}"
@@ -1281,12 +1358,13 @@ private fun AnimatedReadingModeSelector(
                         border = if (isSelected) BorderStroke(1.dp, borderColor) else null,
                         modifier = Modifier
                             .weight(1f)
-                            .height(64.dp)
+                            .height(74.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelectMode(mode) }
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                             modifier = Modifier.fillMaxSize()
                         ) {
                             AnimatedModeGestureIcon(
@@ -1297,7 +1375,13 @@ private fun AnimatedReadingModeSelector(
                                 accentColor = if (isSelected) primaryColor else onSurfaceColor.copy(alpha = 0.85f),
                                 pageColor = subtleColor.copy(alpha = if (isSelected) 0.42f else 0.30f),
                                 handOutlineColor = handOutlineColor,
-                                modifier = Modifier.size(width = 74.dp, height = 52.dp)
+                                modifier = Modifier.size(width = 74.dp, height = 46.dp)
+                            )
+                            Text(
+                                text = mode.labelRu,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) primaryColor else subtleColor
                             )
                         }
                     }
@@ -1336,16 +1420,16 @@ private fun AnimatedModeGestureIcon(
         val cy = size.height / 2f
 
         val phoneW = 21.dp.toPx()
-        val phoneH = 33.dp.toPx()
+        val phoneH = 31.dp.toPx()
         val phoneLeft = cx - phoneW / 2f
         val phoneTop = cy - phoneH / 2f
         val phoneRadius = 4.dp.toPx()
         val strokeW = 1.8.dp.toPx()
         val inset = 2.6.dp.toPx()
 
-        if (mode == ReaderMode.LTR || mode == ReaderMode.RTL) {
+        if (mode == ReaderMode.HORIZONTAL) {
             val sideW = 11.dp.toPx()
-            val sideH = 20.dp.toPx()
+            val sideH = 19.dp.toPx()
             val sideTop = cy - sideH / 2f
             val gap = 3.5.dp.toPx()
             drawRoundRect(
@@ -1371,40 +1455,28 @@ private fun AnimatedModeGestureIcon(
 
         clipRect(innerLeft, innerTop, innerRight, innerBottom) {
             val pageFill = if (isSelected) accentColor.copy(alpha = 0.28f) else pageColor.copy(alpha = 0.55f)
-            when (mode) {
-                ReaderMode.LTR -> {
-                    val shift = (0.35f - easedSlide * 0.70f) * innerW
-                    drawRoundRect(
-                        color = pageFill,
-                        topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
-                        size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
-                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                    )
-                }
-                ReaderMode.RTL -> {
-                    val shift = (-0.20f + easedSlide * 0.70f) * innerW
-                    drawRoundRect(
-                        color = pageFill,
-                        topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
-                        size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
-                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                    )
-                }
-                else -> {
-                    val shiftY = (0.35f - easedSlide * 0.75f) * innerH
-                    drawRoundRect(
-                        color = pageFill,
-                        topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY),
-                        size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
-                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                    )
-                    drawRoundRect(
-                        color = pageFill,
-                        topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY + innerH * 0.78f),
-                        size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
-                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                    )
-                }
+            if (mode == ReaderMode.HORIZONTAL) {
+                val shift = (0.35f - easedSlide * 0.70f) * innerW
+                drawRoundRect(
+                    color = pageFill,
+                    topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
+                    size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                )
+            } else {
+                val shiftY = (0.35f - easedSlide * 0.75f) * innerH
+                drawRoundRect(
+                    color = pageFill,
+                    topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY),
+                    size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                )
+                drawRoundRect(
+                    color = pageFill,
+                    topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY + innerH * 0.78f),
+                    size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                )
             }
         }
 
@@ -1417,55 +1489,19 @@ private fun AnimatedModeGestureIcon(
         )
         drawLine(
             color = strokeColor.copy(alpha = 0.75f),
-            start = Offset(cx - 3.5.dp.toPx(), phoneTop + phoneH - 3.2.dp.toPx()),
-            end = Offset(cx + 3.5.dp.toPx(), phoneTop + phoneH - 3.2.dp.toPx()),
+            start = Offset(cx - 3.5.dp.toPx(), phoneTop + phoneH - 3.dp.toPx()),
+            end = Offset(cx + 3.5.dp.toPx(), phoneTop + phoneH - 3.dp.toPx()),
             strokeWidth = 1.3.dp.toPx(),
             cap = StrokeCap.Round
         )
 
-        val arrowColor = if (isSelected) strokeColor else strokeColor.copy(alpha = 0.85f)
-        val arrowStroke = 1.6.dp.toPx()
-        when (mode) {
-            ReaderMode.LTR -> {
-                val ax = phoneLeft - 6.dp.toPx()
-                val ay = cy
-                val len = 6.5.dp.toPx()
-                val head = 3.2.dp.toPx()
-                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax - len / 2f, ay), arrowStroke, StrokeCap.Round)
-                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax - len / 2f + head, ay - head), arrowStroke, StrokeCap.Round)
-                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax - len / 2f + head, ay + head), arrowStroke, StrokeCap.Round)
-            }
-            ReaderMode.RTL -> {
-                val ax = phoneLeft + phoneW + 6.dp.toPx()
-                val ay = cy
-                val len = 6.5.dp.toPx()
-                val head = 3.2.dp.toPx()
-                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax + len / 2f, ay), arrowStroke, StrokeCap.Round)
-                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax + len / 2f - head, ay - head), arrowStroke, StrokeCap.Round)
-                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax + len / 2f - head, ay + head), arrowStroke, StrokeCap.Round)
-            }
-            else -> {
-                val ax = cx + 4.5.dp.toPx()
-                val ay = phoneTop + 1.5.dp.toPx()
-                val len = 7.dp.toPx()
-                val head = 3.2.dp.toPx()
-                drawLine(arrowColor, Offset(ax, ay + len * 0.65f), Offset(ax, ay - len * 0.35f), arrowStroke, StrokeCap.Round)
-                drawLine(arrowColor, Offset(ax, ay - len * 0.35f), Offset(ax - head, ay - len * 0.35f + head), arrowStroke, StrokeCap.Round)
-                drawLine(arrowColor, Offset(ax, ay - len * 0.35f), Offset(ax + head, ay - len * 0.35f + head), arrowStroke, StrokeCap.Round)
-            }
-        }
-
         if (handAlpha > 0.02f) {
-            val handPos = when (mode) {
-                ReaderMode.LTR -> Offset(cx + (7.dp.toPx() - easedSlide * 14.dp.toPx()), cy + 6.5.dp.toPx())
-                ReaderMode.RTL -> Offset(cx + (-7.dp.toPx() + easedSlide * 14.dp.toPx()), cy + 6.5.dp.toPx())
-                else -> Offset(cx + 7.5.dp.toPx(), cy + (7.5.dp.toPx() - easedSlide * 11.5.dp.toPx()))
+            val handPos = if (mode == ReaderMode.HORIZONTAL) {
+                Offset(cx + (7.dp.toPx() - easedSlide * 14.dp.toPx()), cy + 5.5.dp.toPx())
+            } else {
+                Offset(cx + 7.5.dp.toPx(), cy + (6.5.dp.toPx() - easedSlide * 11.dp.toPx()))
             }
-            val handAngle = when (mode) {
-                ReaderMode.LTR -> 16f
-                ReaderMode.RTL -> 20f
-                else -> -28f
-            }
+            val handAngle = if (mode == ReaderMode.HORIZONTAL) 16f else -28f
             drawPointingHand(
                 center = handPos,
                 angleDeg = handAngle,
@@ -1510,10 +1546,6 @@ private fun DrawScope.drawPointingHand(
             style = Stroke(width = 2.2f * u, join = StrokeJoin.Round, cap = StrokeCap.Round)
         )
         drawPath(path = handPath, color = fillColor)
-        val detailColor = outlineColor.copy(alpha = outlineColor.alpha * 0.7f)
-        drawLine(detailColor, Offset(-0.4f * u, 3.2f * u), Offset(-0.4f * u, 5.8f * u), 0.9f * u, StrokeCap.Round)
-        drawLine(detailColor, Offset(1.5f * u, 3.0f * u), Offset(1.5f * u, 5.6f * u), 0.9f * u, StrokeCap.Round)
-        drawLine(detailColor, Offset(3.3f * u, 3.2f * u), Offset(3.3f * u, 5.4f * u), 0.9f * u, StrokeCap.Round)
     }
 }
 
@@ -1617,21 +1649,14 @@ private fun DesktopZoomablePage(
             .fillMaxSize()
             .onSizeChanged { boxWidth = it.width.coerceAtLeast(1) }
             .pointerInput(zoom, boxWidth) {
+                // Single-click zones (no double-tap delay so clicking left/right turns pages instantly!)
                 detectTapGestures(
                     onTap = { pos ->
                         val ratio = pos.x / boxWidth.toFloat()
                         when {
-                            zoom > 1.05f -> onCenterClick()
-                            ratio < 0.25f -> onLeftZoneClick()
-                            ratio > 0.75f -> onRightZoneClick()
+                            ratio < 0.30f -> onLeftZoneClick()
+                            ratio > 0.70f -> onRightZoneClick()
                             else -> onCenterClick()
-                        }
-                    },
-                    onDoubleTap = {
-                        if (zoom > 1.2f) {
-                            onZoomChange(1f, Offset.Zero)
-                        } else {
-                            onZoomChange(2.0f, Offset.Zero)
                         }
                     }
                 )

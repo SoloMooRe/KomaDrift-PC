@@ -2,6 +2,7 @@ package com.mangaflow.app.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,24 +17,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,9 +53,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mangaflow.app.data.local.AppPaths
+import com.mangaflow.app.data.local.LibraryExportFormat
+import com.mangaflow.app.data.local.LibraryExporter
 import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
@@ -56,7 +70,12 @@ import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaGridCard
+import com.mangaflow.app.ui.theme.MintSuccess
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
 
 private enum class LibrarySort(val label: String) {
     RECENT("Недавние"),
@@ -84,6 +103,12 @@ fun LibraryScreen(
     var sortMode by remember { mutableStateOf(LibrarySort.RECENT) }
     var showSortMenu by remember { mutableStateOf(false) }
     var categoryEditTarget by remember { mutableStateOf<LibraryMangaEntity?>(null) }
+
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportFormat by remember { mutableStateOf(LibraryExportFormat.JSON) }
+    var exportOnlyFiltered by remember { mutableStateOf(false) }
+    var exportedFileBanner by remember { mutableStateOf<File?>(null) }
+    var exportErrorBanner by remember { mutableStateOf<String?>(null) }
 
     val downloadsByManga = remember(allDownloads) {
         allDownloads.groupBy { it.mangaKey }.mapValues { it.value.size }
@@ -128,6 +153,23 @@ fun LibraryScreen(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+                if (libraryItems.isNotEmpty()) {
+                    CompactChip(
+                        label = "Экспорт",
+                        selected = false,
+                        onClick = {
+                            exportErrorBanner = null
+                            showExportDialog = true
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.FileUpload,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    )
+                }
                 IconButton(
                     onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
                     modifier = Modifier.size(36.dp)
@@ -158,6 +200,61 @@ fun LibraryScreen(
                 }
             }
         )
+
+        if (exportedFileBanner != null) {
+            Surface(
+                color = MintSuccess.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Библиотека экспортирована: ${exportedFileBanner!!.name}",
+                        fontSize = 12.5.sp,
+                        color = MintSuccess,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = {
+                            AppPaths.openInFileManager(exportedFileBanner!!.parentFile ?: AppPaths.dataDir)
+                        }) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Папка", fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { exportedFileBanner = null }) {
+                            Text("Скрыть", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!exportErrorBanner.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = exportErrorBanner!!,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
 
         if (showSearch) {
             CompactSearchBar(
@@ -302,6 +399,88 @@ fun LibraryScreen(
                 )
             }
         }
+    }
+
+    if (showExportDialog) {
+        val targetList = if (exportOnlyFiltered) filtered else libraryItems
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Экспорт библиотеки") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Что экспортировать:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactChip(
+                            label = "Вся библиотека (${libraryItems.size})",
+                            selected = !exportOnlyFiltered,
+                            onClick = { exportOnlyFiltered = false }
+                        )
+                        if (filtered.size != libraryItems.size) {
+                            CompactChip(
+                                label = "Текущий фильтр (${filtered.size})",
+                                selected = exportOnlyFiltered,
+                                onClick = { exportOnlyFiltered = true }
+                            )
+                        }
+                    }
+
+                    Text("Формат файла:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    LibraryExportFormat.entries.forEach { fmt ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { exportFormat = fmt }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            RadioButton(
+                                selected = exportFormat == fmt,
+                                onClick = { exportFormat = fmt }
+                            )
+                            Text(fmt.label, fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = targetList.isNotEmpty(),
+                    onClick = {
+                        showExportDialog = false
+                        val fmt = exportFormat
+                        val listToExport = targetList.toList()
+                        scope.launch {
+                            try {
+                                val defaultName = "KomaDrift-Library-${LocalDate.now()}.${fmt.extension}"
+                                val chosen = withContext(Dispatchers.IO) {
+                                    AppPaths.saveFileDialog(
+                                        defaultFileName = defaultName,
+                                        filterDescription = fmt.filterDescription,
+                                        extension = fmt.extension
+                                    )
+                                }
+                                if (chosen != null) {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        LibraryExporter.exportToFile(listToExport, fmt, chosen)
+                                    }
+                                    exportedFileBanner = saved
+                                    exportErrorBanner = null
+                                }
+                            } catch (e: Exception) {
+                                exportErrorBanner = "Ошибка экспорта: ${e.message ?: "не удалось сохранить файл"}"
+                            }
+                        }
+                    }
+                ) {
+                    Text("Сохранить файл...")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 
     categoryEditTarget?.let { target ->
