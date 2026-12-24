@@ -68,7 +68,7 @@ class ComXSource(
             val html = resp.body?.string().orEmpty()
             if (finalUrl.contains("/_c?") || html.contains("name=\"robots\" content=\"noindex,nofollow\"") && html.length < 30000 && !html.contains("dle-content")) {
                 throw IOException(
-                    "Com-X требует проверку браузера. Откройте Меню → Аккаунты → Com-X → Вход через браузер и импортируйте Cookies."
+                    "Com-X требует проверку браузера. Откройте Меню → Аккаунты → Com-X → Войти, чтобы пройти проверку в окне браузера."
                 )
             }
             if (!resp.isSuccessful) {

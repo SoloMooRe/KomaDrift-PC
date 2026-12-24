@@ -359,6 +359,7 @@ private fun KomaDriftDesktopRoot(
     val current = backStack.lastOrNull() ?: Screen.Tab(SidebarTab.CATALOG)
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     val hasBadgeUpdate by updateManager.hasBadgeUpdate.collectAsState()
+    var reopenMangaLibImportOnReturn by remember { mutableStateOf(false) }
 
     val showSidebar = current !is Screen.Reader
     val activeTab = (current as? Screen.Tab)?.tab
@@ -409,6 +410,12 @@ private fun KomaDriftDesktopRoot(
                     )
                     SidebarTab.LIBRARY -> LibraryScreen(
                         repository = repository,
+                        openMangaLibImportImmediately = reopenMangaLibImportOnReturn,
+                        onConsumeOpenMangaLibImport = { reopenMangaLibImportOnReturn = false },
+                        onOpenMangaLibLogin = {
+                            reopenMangaLibImportOnReturn = true
+                            openWebLogin("mangalib")
+                        },
                         onOpenManga = ::openManga
                     )
                     SidebarTab.DOWNLOADS -> DownloadsScreen(
@@ -457,7 +464,11 @@ private fun KomaDriftDesktopRoot(
                 is Screen.WebLogin -> WebLoginScreen(
                     sourceId = screen.sourceId,
                     repository = repository,
-                    onBack = onBack
+                    onLoginSuccess = onBack,
+                    onBack = {
+                        reopenMangaLibImportOnReturn = false
+                        onBack()
+                    }
                 )
             }
         }

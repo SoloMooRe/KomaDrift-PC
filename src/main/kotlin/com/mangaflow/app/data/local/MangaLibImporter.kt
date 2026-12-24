@@ -1,7 +1,6 @@
 package com.mangaflow.app.data.local
 
 import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
@@ -13,7 +12,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.File
 import java.io.IOException
 
 enum class LibImportSite(
@@ -46,31 +44,25 @@ object MangaLibImporter {
     private const val API_BASE = "https://api.cdnlibs.org/api"
 
     /**
-     * Extracts numeric MangaLib user ID from a raw ID ("12345") or profile URL
-     * (e.g. "https://mangalib.me/ru/user/12345", "https://lib.social/user/12345?tab=bookmarks").
+     * Maps MangaLib bookmark folder status ID / name to KomaDrift library category:
+     * - 1 (Читаю) -> READING
+     * - 2 (В планах) -> PLANNED
+     * - 3 (Брошено) -> DROPPED
+     * - 4 (Прочитано) -> COMPLETED
+     * - 5 (Любимые) -> COMPLETED ("Прочитано")
      */
-    fun parseUserIdFromInput(raw: String): String? {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank()) return null
-        if (Regex("^\\d+$").matches(trimmed)) return trimmed
-        val userMatch = Regex("/user/(\\d+)", RegexOption.IGNORE_CASE).find(trimmed)
-        if (userMatch != null) return userMatch.groupValues[1]
-        val queryMatch = Regex("user_id=(\\d+)", RegexOption.IGNORE_CASE).find(trimmed)
-        if (queryMatch != null) return queryMatch.groupValues[1]
-        return null
-    }
-
     fun mapMangaLibStatus(statusId: Int, folderName: String = ""): LibraryCategory {
         return when (statusId) {
             1 -> LibraryCategory.READING
             2 -> LibraryCategory.PLANNED
             3 -> LibraryCategory.DROPPED
             4 -> LibraryCategory.COMPLETED
-            5 -> LibraryCategory.READING // Любимые
+            5 -> LibraryCategory.COMPLETED // Любимые -> Прочитано
             else -> {
                 val lower = folderName.lowercase()
                 when {
-                    "прочитан" in lower || "заверш" in lower || "completed" in lower -> LibraryCategory.COMPLETED
+                    "любим" in lower || "избран" in lower || "favorit" in lower ||
+                        "прочитан" in lower || "заверш" in lower || "completed" in lower -> LibraryCategory.COMPLETED
                     "брошен" in lower || "dropped" in lower -> LibraryCategory.DROPPED
                     "план" in lower || "отлож" in lower || "planned" in lower || "буду" in lower -> LibraryCategory.PLANNED
                     else -> LibraryCategory.READING
@@ -79,20 +71,30 @@ object MangaLibImporter {
         }
     }
 
-    private fun buildRequest(url: String, site: LibImportSite): Request {
-        return Request.Builder()
+    private fun buildRequest(
+        url: String,
+        site: LibImportSite,
+        bearerTokenOverride: String? = null
+    ): Request {
+        val builder = Request.Builder()
             .url(url)
             .header("Site-Id", site.siteId.toString())
             .header("Origin", site.baseUrl)
             .header("Referer", "${site.baseUrl}/")
             .header("Accept", "application/json")
             .get()
-            .build()
+        if (!bearerTokenOverride.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer ${bearerTokenOverride.trim()}")
+        }
+        return builder.build()
     }
 
-    suspend fun fetchAuthenticatedUser(client: OkHttpClient): Pair<String, String>? = withContext(Dispatchers.IO) {
+    suspend fun fetchAuthenticatedUser(
+        client: OkHttpClient,
+        bearerTokenOverride: String? = null
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
         try {
-            val req = buildRequest("$API_BASE/auth/me", LibImportSite.MANGALIB)
+            val req = buildRequest("$API_BASE/auth/me", LibImportSite.MANGALIB, bearerTokenOverride)
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext null
                 val body = resp.body?.string().orEmpty()
@@ -100,20 +102,6 @@ object MangaLibImporter {
                 val id = data.get("id")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val username = data.str("username").ifBlank { "ID $id" }
                 if (id.isNotBlank()) id to username else null
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    suspend fun fetchProfileUsername(client: OkHttpClient, userId: String): String? = withContext(Dispatchers.IO) {
-        try {
-            val req = buildRequest("$API_BASE/user/$userId", LibImportSite.MANGALIB)
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body?.string().orEmpty()
-                val data = JsonParser.parseString(body).asJsonObject.obj("data") ?: return@withContext null
-                data.str("username").takeIf { it.isNotBlank() }
             }
         } catch (_: Exception) {
             null
@@ -155,7 +143,7 @@ object MangaLibImporter {
         val collected = LinkedHashMap<String, LibraryMangaEntity>()
 
         for (site in activeSites) {
-            onProgress("Загрузка списка папок ${site.sourceName}...")
+            onProgress("Загрузка папок ${site.sourceName}...")
             val folderNames = fetchFolderNames(client, userId, site)
 
             var page = 1
@@ -166,11 +154,8 @@ object MangaLibImporter {
                 val req = buildRequest(url, site)
 
                 val pageBody = client.newCall(req).execute().use { resp ->
-                    if (resp.code == 403) {
-                        throw IOException("Закладки пользователя закрыты настройками приватности. Войдите в аккаунт MangaLib в Меню → Аккаунты или откройте список в профиле.")
-                    }
-                    if (resp.code == 404) {
-                        throw IOException("Пользователь с ID $userId не найден на ${site.sourceName}.")
+                    if (resp.code == 401 || resp.code == 403) {
+                        throw IOException("Нет доступа к закладкам. Попробуйте заново войти в аккаунт MangaLib.")
                     }
                     if (!resp.isSuccessful) {
                         throw IOException("${site.sourceName} вернул HTTP ${resp.code}")
@@ -266,85 +251,5 @@ object MangaLibImporter {
             )
         }
         return result
-    }
-
-    /**
-     * Parses a JSON file exported from either KomaDrift PC or MangaLib/Lib.Social bookmarks.
-     */
-    fun parseJsonFile(rawJson: String): List<LibraryMangaEntity> {
-        val trimmed = rawJson.trim().removePrefix("\uFEFF")
-        if (trimmed.isBlank()) return emptyList()
-        val parsed = JsonParser.parseString(trimmed)
-
-        if (parsed.isJsonArray) {
-            return parseMangaLibBookmarkArray(parsed.asJsonArray)
-        }
-        if (!parsed.isJsonObject) return emptyList()
-        val root = parsed.asJsonObject
-
-        // 1. KomaDrift PC export envelope: { "app": "KomaDrift PC", "titles": [...] }
-        val titlesArr = root.getAsJsonArray("titles")
-        if (titlesArr != null) {
-            val now = System.currentTimeMillis()
-            return titlesArr.mapNotNull { el ->
-                if (!el.isJsonObject) return@mapNotNull null
-                val o = el.asJsonObject
-                val sourceId = o.str("sourceId").ifBlank { "mangalib" }
-                val sourceName = o.str("sourceName").ifBlank { "MangaLib" }
-                val id = o.str("id").ifBlank { o.str("slug_url") }
-                val title = o.str("title").ifBlank { o.str("rus_name") }
-                if (id.isBlank() || title.isBlank()) return@mapNotNull null
-
-                val catKey = o.str("categoryKey").takeIf { it.isNotBlank() }
-                    ?: mapCategoryLabel(o.str("category")).key
-                val contentTypeKey = if (o.str("contentType").contains("ранобэ", ignoreCase = true) ||
-                    sourceId in setOf("ranobelib", "librebook", "selflib", "freewebnovel", "novelbin")
-                ) {
-                    ContentType.RANOBE.key
-                } else {
-                    ContentType.MANGA.key
-                }
-                val genres = o.getAsJsonArray("genres")?.mapNotNull { it.asString.takeIf(String::isNotBlank) }
-                    ?.joinToString(",").orEmpty()
-
-                LibraryMangaEntity(
-                    uniqueKey = "$sourceId::$id",
-                    sourceId = sourceId,
-                    sourceName = sourceName,
-                    mangaId = id,
-                    title = title,
-                    altTitle = o.str("altTitle"),
-                    coverUrl = o.str("coverUrl"),
-                    languageCode = o.str("language").ifBlank { MangaLanguage.RU.code },
-                    contentTypeKey = contentTypeKey,
-                    categoryKey = catKey,
-                    author = o.str("author"),
-                    status = o.str("status"),
-                    genresCsv = genres,
-                    extraRef = id,
-                    inLibrary = true,
-                    addedAt = now,
-                    lastReadChapterTitle = o.str("lastReadChapter").takeIf { it.isNotBlank() }
-                )
-            }
-        }
-
-        // 2. MangaLib API response format: { "data": [ ... ] } or { "bookmarks": [ ... ] }
-        val dataArr = root.getAsJsonArray("data") ?: root.getAsJsonArray("bookmarks")
-        if (dataArr != null) {
-            return parseMangaLibBookmarkArray(dataArr)
-        }
-
-        return emptyList()
-    }
-
-    private fun mapCategoryLabel(label: String): LibraryCategory {
-        val lower = label.lowercase()
-        return when {
-            "читаю" in lower || "reading" in lower -> LibraryCategory.READING
-            "прочитан" in lower || "completed" in lower -> LibraryCategory.COMPLETED
-            "брошен" in lower || "dropped" in lower -> LibraryCategory.DROPPED
-            else -> LibraryCategory.PLANNED
-        }
     }
 }

@@ -81,6 +81,10 @@ class NetworkModule(
             }
             host.contains("senkuro.me") || host.contains("senkuro.net") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://senkuro.me/")
+                val token = preferences.getBearerToken("senkuro")
+                if (token.isNotBlank() && original.header("Authorization") == null) {
+                    builder.header("Authorization", "Bearer $token")
+                }
             }
             host.contains("com-x.life") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")

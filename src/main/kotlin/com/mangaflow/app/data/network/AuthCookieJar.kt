@@ -186,6 +186,42 @@ class WebViewCookieJar(
         return imported
     }
 
+    /**
+     * Imports full browser cookies captured via Chrome DevTools Protocol (preserving HttpOnly, Secure, domain, path, expires).
+     */
+    fun importCapturedCookies(cookies: List<CapturedCookie>): Int {
+        if (cookies.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var imported = 0
+        synchronized(lock) {
+            cookies.forEach { cap ->
+                if (cap.name.isBlank() || cap.expiresAtMs <= now) return@forEach
+                val rawDomain = cap.domain.trim()
+                val hostOnly = !rawDomain.startsWith(".")
+                val cleanDomain = rawDomain.trimStart('.').lowercase()
+                if (cleanDomain.isBlank()) return@forEach
+                try {
+                    val builder = Cookie.Builder()
+                        .name(cap.name)
+                        .value(cap.value)
+                        .path(cap.path.ifBlank { "/" })
+                        .expiresAt(cap.expiresAtMs)
+                    if (hostOnly) builder.hostOnlyDomain(cleanDomain) else builder.domain(cleanDomain)
+                    if (cap.secure) builder.secure()
+                    if (cap.httpOnly) builder.httpOnly()
+                    val cookie = builder.build()
+                    val list = store.getOrPut(cleanDomain) { mutableListOf() }
+                    list.removeAll { it.name == cookie.name && it.path == cookie.path }
+                    list.add(cookie)
+                    imported++
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        persistToDisk()
+        return imported
+    }
+
     fun hasCookiesFor(url: String): Boolean {
         val httpUrl = (if (url.startsWith("http")) url else "https://$url").toHttpUrlOrNull() ?: return false
         return loadForRequest(httpUrl).isNotEmpty()

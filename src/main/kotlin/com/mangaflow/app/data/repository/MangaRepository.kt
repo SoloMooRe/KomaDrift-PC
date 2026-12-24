@@ -21,6 +21,8 @@ import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.network.BrowserAuthCapture
+import com.mangaflow.app.data.network.DesktopBrowserAuth
 import com.mangaflow.app.data.network.WebViewCookieJar
 import com.mangaflow.app.data.source.SourceRegistry
 import kotlinx.coroutines.async
@@ -65,7 +67,11 @@ class MangaRepository(
 ) {
     companion object {
         const val CATALOG_CACHE_TTL_MS = 10L * 60L * 1000L
+        private val LIB_NETWORK_IDS = listOf("mangalib", "ranobelib", "hentailib", "slashlib")
+        private val GROUPLE_NETWORK_IDS = listOf("readmanga", "seimanga", "selfmanga", "mintmanga", "librebook", "selflib")
     }
+
+    val browserAuth = DesktopBrowserAuth(okHttpClient)
 
     private val mangaMemoryCache = ConcurrentHashMap<String, MangaItem>()
     private val detailsMemoryCache = ConcurrentHashMap<String, MangaDetails>()
@@ -554,25 +560,26 @@ class MangaRepository(
         )
     }
 
-    suspend fun importFromMangaLib(
-        rawUserInput: String,
+    suspend fun importFromMangaLibAccount(
         sites: Set<LibImportSite>,
         overwriteExistingCategory: Boolean = false,
         onProgress: (String) -> Unit = {}
     ): Result<LibraryImportSummary> = runCatching {
-        onProgress("Определение профиля MangaLib...")
-        var userId = MangaLibImporter.parseUserIdFromInput(rawUserInput)
-        var profileLabel = ""
+        onProgress("Проверка аккаунта MangaLib...")
+        val me = MangaLibImporter.fetchAuthenticatedUser(okHttpClient)
+            ?: throw IllegalStateException(
+                "Сессия MangaLib не активна или устарела. Войдите в аккаунт MangaLib заново."
+            )
+        val (userId, profileLabel) = me
 
-        if (userId == null) {
-            val me = MangaLibImporter.fetchAuthenticatedUser(okHttpClient)
-                ?: throw IllegalArgumentException(
-                    "Укажите ссылку на профиль или ID пользователя MangaLib (например: https://mangalib.me/ru/user/123456), либо сначала войдите в аккаунт MangaLib в Меню → Аккаунты."
-                )
-            userId = me.first
-            profileLabel = me.second
-        } else {
-            profileLabel = MangaLibImporter.fetchProfileUsername(okHttpClient, userId) ?: "ID $userId"
+        // Refresh displayed username in auth prefs if needed
+        val currentToken = preferences.getBearerToken("mangalib")
+        if (currentToken.isNotBlank()) {
+            LIB_NETWORK_IDS.forEach { libId ->
+                if (preferences.authStates.value[libId]?.isLoggedIn == true) {
+                    preferences.saveSourceAuth(libId, isLoggedIn = true, username = profileLabel, bearerToken = currentToken)
+                }
+            }
         }
 
         val bookmarks = MangaLibImporter.fetchBookmarksFromMangaLib(
@@ -583,7 +590,7 @@ class MangaRepository(
         )
         if (bookmarks.isEmpty()) {
             throw IllegalStateException(
-                "У пользователя $profileLabel не найдено доступных закладок (возможно, список скрыт настройками приватности)."
+                "В аккаунте $profileLabel не найдено закладок на выбранных сайтах."
             )
         }
         onProgress("Сохранение ${bookmarks.size} тайтлов в библиотеку...")
@@ -775,11 +782,43 @@ class MangaRepository(
         return count
     }
 
-    fun logoutSource(sourceId: String) {
-        val source = sourceRegistry.getById(sourceId)
-        if (source != null) {
-            cookieJar.clearCookiesForDomains(source.cookieDomains())
+    fun saveBrowserAuthCapture(sourceId: String, capture: BrowserAuthCapture): String {
+        val importedCount = cookieJar.importCapturedCookies(capture.cookies)
+        val cleanToken = capture.bearerToken.trim()
+        val displayLabel = capture.username.ifBlank {
+            when {
+                cleanToken.isNotBlank() -> "Аккаунт подключён"
+                importedCount > 0 -> "Сессия активна"
+                else -> "Вход выполнен"
+            }
         }
-        preferences.clearSourceAuth(sourceId)
+
+        val targetIds = when {
+            sourceId in LIB_NETWORK_IDS -> LIB_NETWORK_IDS
+            sourceId in GROUPLE_NETWORK_IDS && capture.cookies.any { it.domain.contains("grouple", ignoreCase = true) } ->
+                GROUPLE_NETWORK_IDS
+            else -> listOf(sourceId)
+        }
+
+        targetIds.forEach { targetId ->
+            preferences.saveSourceAuth(
+                sourceId = targetId,
+                isLoggedIn = true,
+                username = displayLabel,
+                bearerToken = cleanToken.ifBlank { preferences.getBearerToken(targetId) }
+            )
+        }
+        return displayLabel
+    }
+
+    fun logoutSource(sourceId: String) {
+        val targetIds = if (sourceId in LIB_NETWORK_IDS) LIB_NETWORK_IDS else listOf(sourceId)
+        targetIds.forEach { id ->
+            val source = sourceRegistry.getById(id)
+            if (source != null) {
+                cookieJar.clearCookiesForDomains(source.cookieDomains())
+            }
+            preferences.clearSourceAuth(id)
+        }
     }
 }

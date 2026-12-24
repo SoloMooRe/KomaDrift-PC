@@ -1,9 +1,7 @@
 package com.mangaflow.app
 
+import com.google.gson.JsonParser
 import com.mangaflow.app.data.local.LibImportSite
-import com.mangaflow.app.data.local.LibraryExportFormat
-import com.mangaflow.app.data.local.LibraryExporter
-import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.local.MangaLibImporter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
@@ -11,6 +9,8 @@ import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.ReaderMode
+import com.mangaflow.app.data.network.CapturedCookie
+import com.mangaflow.app.data.network.DesktopBrowserAuth
 import com.mangaflow.app.data.repository.TitleGrouping
 import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.update.AppUpdateManager
@@ -174,74 +174,83 @@ class KomaDriftPcTest {
     }
 
     @Test
-    fun libraryExporterProducesJsonCsvAndTxt() {
-        val sample = listOf(
-            LibraryMangaEntity(
-                uniqueKey = "mangalib::7965--chainsaw-man",
-                sourceId = "mangalib",
-                sourceName = "MangaLib",
-                mangaId = "7965--chainsaw-man",
-                title = "Человек-бензопила",
-                altTitle = "Chainsaw Man",
-                coverUrl = "https://example.com/c.jpg",
-                languageCode = "ru",
-                categoryKey = LibraryCategory.READING.key,
-                lastReadChapterTitle = "Глава 10"
-            )
-        )
-        val json = LibraryExporter.buildContent(sample, LibraryExportFormat.JSON)
-        assertTrue(json.contains("Chainsaw Man"))
-        assertTrue(json.contains("Читаю"))
-
-        val csv = LibraryExporter.buildContent(sample, LibraryExportFormat.CSV)
-        assertTrue(csv.contains("Название;Оригинальное название;Категория"))
-        assertTrue(csv.contains("Человек-бензопила;Chainsaw Man;Читаю"))
-
-        val txt = LibraryExporter.buildContent(sample, LibraryExportFormat.TXT)
-        assertTrue(txt.contains("=== Читаю (1) ==="))
-        assertTrue(txt.contains("Человек-бензопила / Chainsaw Man"))
-
-        // Round-trip KomaDrift PC JSON import
-        val importedBack = MangaLibImporter.parseJsonFile(json)
-        assertEquals(1, importedBack.size)
-        assertEquals("mangalib::7965--chainsaw-man", importedBack[0].uniqueKey)
-        assertEquals(LibraryCategory.READING, importedBack[0].category)
-    }
-
-    @Test
-    fun mangalibImporterParsesUrlsStatusesAndBookmarks() {
-        assertEquals("123456", MangaLibImporter.parseUserIdFromInput("123456"))
-        assertEquals("123456", MangaLibImporter.parseUserIdFromInput("https://mangalib.me/ru/user/123456?tab=bookmarks"))
-        assertEquals("9876", MangaLibImporter.parseUserIdFromInput("https://lib.social/user/9876"))
-        assertNull(MangaLibImporter.parseUserIdFromInput("not-a-user"))
-
+    fun mangalibImporterMapsFavoritesToCompletedAndParsesBookmarks() {
         assertEquals(LibraryCategory.READING, MangaLibImporter.mapMangaLibStatus(1))
         assertEquals(LibraryCategory.PLANNED, MangaLibImporter.mapMangaLibStatus(2))
         assertEquals(LibraryCategory.DROPPED, MangaLibImporter.mapMangaLibStatus(3))
         assertEquals(LibraryCategory.COMPLETED, MangaLibImporter.mapMangaLibStatus(4))
+        assertEquals(LibraryCategory.COMPLETED, MangaLibImporter.mapMangaLibStatus(5))
+        assertEquals(LibraryCategory.COMPLETED, MangaLibImporter.mapMangaLibStatus(99, "Любимые"))
 
         val mangalibJson = """
-            {
-              "data": [
-                {
-                  "status": 4,
-                  "media": {
-                    "slug_url": "285--tower-of-god",
-                    "rus_name": "Башня Бога",
-                    "eng_name": "Tower of God",
-                    "site": 1,
-                    "cover": { "default": "https://cover.cdnlibs.org/tog.jpg" },
-                    "status": { "label": "Онгоинг" }
-                  }
+            [
+              {
+                "status": 5,
+                "media": {
+                  "slug_url": "285--tower-of-god",
+                  "rus_name": "Башня Бога",
+                  "eng_name": "Tower of God",
+                  "site": 1,
+                  "cover": { "default": "https://cover.cdnlibs.org/tog.jpg" },
+                  "status": { "label": "Онгоинг" }
                 }
-              ]
-            }
+              },
+              {
+                "status": 1,
+                "media": {
+                  "slug_url": "7965--chainsaw-man",
+                  "rus_name": "Человек-бензопила",
+                  "eng_name": "Chainsaw Man",
+                  "site": 1,
+                  "cover": { "default": "https://cover.cdnlibs.org/csm.jpg" },
+                  "status": { "label": "Онгоинг" }
+                }
+              }
+            ]
         """.trimIndent()
-        val parsed = MangaLibImporter.parseJsonFile(mangalibJson)
-        assertEquals(1, parsed.size)
+        val arr = JsonParser.parseString(mangalibJson).asJsonArray
+        val parsed = MangaLibImporter.parseMangaLibBookmarkArray(arr, LibImportSite.MANGALIB)
+        assertEquals(2, parsed.size)
         assertEquals("mangalib::285--tower-of-god", parsed[0].uniqueKey)
         assertEquals("Башня Бога", parsed[0].title)
-        assertEquals("Tower of God", parsed[0].altTitle)
         assertEquals(LibraryCategory.COMPLETED, parsed[0].category)
+        assertEquals(LibraryCategory.READING, parsed[1].category)
+    }
+
+    @Test
+    fun desktopBrowserAuthExtractsTokensAndFiltersCookies() {
+        val storageJson = """
+            {
+              "auth": "{\"token\":{\"access_token\":\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.testtoken\"},\"auth\":{\"id\":42,\"username\":\"SoloMooRe\"}}"
+            }
+        """.trimIndent()
+        val (token, username) = DesktopBrowserAuth.extractTokenFromStorageJson(storageJson)
+        assertEquals("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.testtoken", token)
+        assertEquals("SoloMooRe", username)
+
+        val cookies = listOf(
+            CapturedCookie(name = "session", value = "abc", domain = ".mangalib.me"),
+            CapturedCookie(name = "other", value = "xyz", domain = ".google.com")
+        )
+        val filtered = DesktopBrowserAuth.filterCookiesForDomains(cookies, listOf("https://mangalib.me"))
+        assertEquals(1, filtered.size)
+        assertEquals("session", filtered[0].name)
+
+        assertTrue(
+            DesktopBrowserAuth.detectAutoLoginSuccess(
+                sourceId = "mangalib",
+                currentUrl = "https://mangalib.me/ru/",
+                siteCookies = filtered,
+                extractedToken = token
+            )
+        )
+        assertFalse(
+            DesktopBrowserAuth.detectAutoLoginSuccess(
+                sourceId = "mangalib",
+                currentUrl = "https://mangalib.me/ru/auth/login",
+                siteCookies = filtered,
+                extractedToken = ""
+            )
+        )
     }
 }

@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -75,12 +74,23 @@ fun AccountsScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var loginDialogSource by remember { mutableStateOf<SourceInfo?>(null) }
+    var directLoginSource by remember { mutableStateOf<SourceInfo?>(null) }
     var loginUsername by remember { mutableStateOf("") }
     var loginPassword by remember { mutableStateOf("") }
-    var loginToken by remember { mutableStateOf("") }
     var loginError by remember { mutableStateOf<String?>(null) }
     var loginBusy by remember { mutableStateOf(false) }
+
+    fun handleLoginClick(src: SourceInfo) {
+        if (src.supportsDirectLogin) {
+            loginUsername = ""
+            loginPassword = ""
+            loginError = null
+            directLoginSource = src
+        } else {
+            // One-click automatic browser popup login (no cookie files or DevTools!)
+            onOpenWebLogin(src.id)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         CompactTopBar(
@@ -103,7 +113,7 @@ fun AccountsScreen(
             ) {
                 item {
                     Text(
-                        text = "Все сайты работают без входа (гость). Подключите аккаунт через браузер/cookies, пароль или Bearer-токен, чтобы открывать купленные главы, 18+ разделы или личные закладки.",
+                        text = "Все сайты работают без входа (гость). Нажмите «Войти» — откроется отдельное окно браузера (поддерживаются VK, Google, Telegram и 2FA), и сессия подхватится автоматически. Вход в MangaLib также открывает импорт закладок в Библиотеке.",
                         fontSize = 12.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 2.dp)
@@ -122,13 +132,7 @@ fun AccountsScreen(
                     AccountRowCard(
                         src = src,
                         auth = authStates[src.id],
-                        onLoginClick = {
-                            loginUsername = ""
-                            loginPassword = ""
-                            loginToken = ""
-                            loginError = null
-                            loginDialogSource = src
-                        },
+                        onLoginClick = { handleLoginClick(src) },
                         onLogoutClick = { repository.logoutSource(src.id) }
                     )
                 }
@@ -146,13 +150,7 @@ fun AccountsScreen(
                     AccountRowCard(
                         src = src,
                         auth = authStates[src.id],
-                        onLoginClick = {
-                            loginUsername = ""
-                            loginPassword = ""
-                            loginToken = ""
-                            loginError = null
-                            loginDialogSource = src
-                        },
+                        onLoginClick = { handleLoginClick(src) },
                         onLogoutClick = { repository.logoutSource(src.id) }
                     )
                 }
@@ -167,85 +165,63 @@ fun AccountsScreen(
         }
     }
 
-    loginDialogSource?.let { src ->
+    directLoginSource?.let { src ->
         AlertDialog(
-            onDismissRequest = { if (!loginBusy) loginDialogSource = null },
+            onDismissRequest = { if (!loginBusy) directLoginSource = null },
             title = { Text("Вход: ${src.name}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Откройте вход через браузер (импорт Cookies/токена — поддерживает 2FA, OAuth и Cloudflare).",
-                        fontSize = 13.sp
+                        text = "Войдите в один клик через окно браузера (работают VK/Google и 2FA) или введите логин и пароль ниже:",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Button(
+                        enabled = !loginBusy,
                         onClick = {
-                            loginDialogSource = null
+                            directLoginSource = null
                             onOpenWebLogin(src.id)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Вход через браузер / Cookies (${src.name})")
+                        Text("Войти через окно браузера (${src.name})")
                     }
 
-                    if (src.supportsDirectLogin) {
-                        Text("Или вход по логину/паролю:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedTextField(
-                            value = loginUsername,
-                            onValueChange = { loginUsername = it },
-                            label = { Text("Логин / Email") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = loginPassword,
-                            onValueChange = { loginPassword = it },
-                            label = { Text("Пароль") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedButton(
-                            enabled = !loginBusy && loginUsername.isNotBlank() && loginPassword.isNotBlank(),
-                            onClick = {
-                                scope.launch {
-                                    loginBusy = true
-                                    loginError = null
-                                    val res = repository.directLogin(src.id, loginUsername.trim(), loginPassword)
-                                    loginBusy = false
-                                    if (res.isSuccess) {
-                                        loginDialogSource = null
-                                    } else {
-                                        loginError = res.exceptionOrNull()?.message ?: "Ошибка входа"
-                                    }
+                    Text("Или по логину и паролю:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = loginUsername,
+                        onValueChange = { loginUsername = it },
+                        label = { Text("Логин / Email") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = loginPassword,
+                        onValueChange = { loginPassword = it },
+                        label = { Text("Пароль") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        enabled = !loginBusy && loginUsername.isNotBlank() && loginPassword.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                loginBusy = true
+                                loginError = null
+                                val res = repository.directLogin(src.id, loginUsername.trim(), loginPassword)
+                                loginBusy = false
+                                if (res.isSuccess) {
+                                    directLoginSource = null
+                                } else {
+                                    loginError = res.exceptionOrNull()?.message ?: "Ошибка входа"
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (loginBusy) "Входим..." else "Войти по паролю")
-                        }
-                    }
-
-                    if (src.supportsTokenAuth) {
-                        Text("Или Bearer-токен вручную:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedTextField(
-                            value = loginToken,
-                            onValueChange = { loginToken = it },
-                            label = { Text("Bearer Token") },
-                            leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedButton(
-                            enabled = loginToken.isNotBlank(),
-                            onClick = {
-                                repository.saveTokenLogin(src.id, loginToken, "Токен ${src.name}")
-                                loginDialogSource = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Сохранить токен")
-                        }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (loginBusy) "Входим..." else "Войти по паролю")
                     }
 
                     if (!loginError.isNullOrBlank()) {
@@ -254,7 +230,7 @@ fun AccountsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { loginDialogSource = null }) { Text("Закрыть") }
+                TextButton(enabled = !loginBusy, onClick = { directLoginSource = null }) { Text("Закрыть") }
             }
         )
     }
