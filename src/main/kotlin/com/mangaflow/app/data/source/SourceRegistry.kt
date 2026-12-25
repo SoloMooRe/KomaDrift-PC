@@ -19,7 +19,6 @@ class SourceRegistry(client: OkHttpClient) {
                 loginUrl = "https://mangalib.me/ru/auth/login",
                 languages = setOf(MangaLanguage.RU),
                 contentType = ContentType.MANGA,
-                supportsTokenAuth = true,
                 description = "Крупнейший каталог манги, манхвы и маньхуа на русском"
             )
         ),
@@ -35,7 +34,6 @@ class SourceRegistry(client: OkHttpClient) {
                 languages = setOf(MangaLanguage.RU),
                 contentType = ContentType.MANGA,
                 isAdult = true,
-                supportsTokenAuth = true,
                 description = "Подсайт MangaLib 18+ (манга, додзинси, вебтуны)"
             )
         ),
@@ -50,7 +48,6 @@ class SourceRegistry(client: OkHttpClient) {
                 loginUrl = "https://slashlib.me/ru/auth/login",
                 languages = setOf(MangaLanguage.RU),
                 contentType = ContentType.MANGA,
-                supportsTokenAuth = true,
                 description = "Подсайт MangaLib (яой, сёнэн-ай и романтика)"
             )
         ),
@@ -129,7 +126,6 @@ class SourceRegistry(client: OkHttpClient) {
                 loginUrl = "https://ranobelib.me/ru/auth/login",
                 languages = setOf(MangaLanguage.RU),
                 contentType = ContentType.RANOBE,
-                supportsTokenAuth = true,
                 description = "Крупнейший сайт ранобэ и новелл на русском (сеть Lib)"
             )
         ),

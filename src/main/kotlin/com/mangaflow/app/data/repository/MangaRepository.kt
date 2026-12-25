@@ -829,10 +829,6 @@ class MangaRepository(
         }
     }
 
-    suspend fun getSavedPage(chapterKey: String): Int {
-        return progressDao.getProgress(chapterKey)?.lastPage ?: 0
-    }
-
     /**
      * Returns the initial page when opening a chapter:
      * - Starts at page 0 (Page 1) if unread, already completed, or previously left on the final page.
@@ -853,56 +849,6 @@ class MangaRepository(
             preferences.saveSourceAuth(sourceId, isLoggedIn = true, username = user, bearerToken = token)
             user
         }
-    }
-
-    fun saveTokenLogin(sourceId: String, token: String, label: String) {
-        preferences.saveSourceAuth(
-            sourceId = sourceId,
-            isLoggedIn = true,
-            username = label.ifBlank { "Токен активен" },
-            bearerToken = token.trim()
-        )
-    }
-
-    fun markWebViewLoggedIn(sourceId: String, label: String, extractedToken: String = "") {
-        val existingToken = preferences.getBearerToken(sourceId)
-        preferences.saveSourceAuth(
-            sourceId = sourceId,
-            isLoggedIn = true,
-            username = label.ifBlank { "Вход через браузер" },
-            bearerToken = extractedToken.ifBlank { existingToken }
-        )
-    }
-
-    fun importCookiesLogin(
-        sourceId: String,
-        rawCookieHeader: String,
-        bearerToken: String = "",
-        label: String = ""
-    ): Int {
-        val source = sourceRegistry.getById(sourceId)
-        val domains = source?.cookieDomains() ?: listOfNotNull(source?.info?.baseUrl)
-        val count = if (rawCookieHeader.isNotBlank()) {
-            cookieJar.importCookieHeader(rawCookieHeader, domains)
-        } else {
-            0
-        }
-        val cleanToken = bearerToken.trim()
-        if (count > 0 || cleanToken.isNotBlank()) {
-            preferences.saveSourceAuth(
-                sourceId = sourceId,
-                isLoggedIn = true,
-                username = label.ifBlank {
-                    when {
-                        count > 0 && cleanToken.isNotBlank() -> "Cookies + токен"
-                        cleanToken.isNotBlank() -> "Токен активен"
-                        else -> "Cookies ($count шт.)"
-                    }
-                },
-                bearerToken = cleanToken.ifBlank { preferences.getBearerToken(sourceId) }
-            )
-        }
-        return count
     }
 
     fun saveBrowserAuthCapture(sourceId: String, capture: BrowserAuthCapture): String {

@@ -1,5 +1,6 @@
-# Gradle & Build outputs
+# Gradle, Kotlin & Build outputs
 .gradle/
+.kotlin/
 build/
 out/
 dist/
@@ -12,11 +13,50 @@ release/
 *.msi
 *.exe
 *.zip
+*.7z
+*.tar.gz
 
-# IDE & OS files
+# JVM crash dumps & logs
+hs_err_pid*
+replay_pid*
+*.hprof
+*.log
+
+# Local runtime / portable app data
+portable.flag
+komadrift.db
+komadrift.db-shm
+komadrift.db-wal
+preferences.json
+cookies.json
+data_root.txt
+manga_downloads/
+browser_auth_profile/
+image_cache/
+updates/
+
+# IDE, Editor & OS files
 .idea/
+.vscode/
 *.iml
+*.ipr
+*.iws
+*.swp
+*.swo
+*~
+*.tmp
+*.bak
+*.orig
 .DS_Store
 Thumbs.db
-*.log
+ehthumbs.db
+Desktop.ini
+desktop.ini
 local.properties
+
+# Secrets & signing keys
+.env
+.env.*
+*.jks
+*.keystore
+*.p12

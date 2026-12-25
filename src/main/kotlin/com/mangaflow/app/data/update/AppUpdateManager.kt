@@ -3,7 +3,6 @@ package com.mangaflow.app.data.update
 import com.google.gson.JsonParser
 import com.mangaflow.app.BuildConfig
 import com.mangaflow.app.data.local.AppPaths
-import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.source.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +52,6 @@ sealed class UpdateUiState {
 
 class AppUpdateManager(
     private val client: OkHttpClient,
-    private val preferences: AppPreferences,
     private val onRequestAppExit: () -> Unit = {}
 ) {
     private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)

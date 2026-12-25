@@ -21,7 +21,6 @@ class WeebCentralSource(
         loginUrl = "https://weebcentral.com/login",
         languages = setOf(MangaLanguage.EN),
         supportsDirectLogin = false,
-        supportsTokenAuth = false,
         description = "Большая английская библиотека манги и официальных сканов"
     )
 

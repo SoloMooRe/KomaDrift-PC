@@ -158,7 +158,6 @@ data class SourceInfo(
     val contentType: ContentType = ContentType.MANGA,
     val isAdult: Boolean = false,
     val supportsDirectLogin: Boolean = false,
-    val supportsTokenAuth: Boolean = false,
     val description: String = ""
 ) {
     val languageLabel: String

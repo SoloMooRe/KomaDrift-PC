@@ -32,7 +32,6 @@ class SenkuroSource(
         loginUrl = "https://senkuro.me/signin",
         languages = setOf(MangaLanguage.RU),
         contentType = ContentType.MANGA,
-        supportsTokenAuth = true,
         description = "Senkuro.me — современная база манги, манхвы и маньхуа (GraphQL API)"
     )
 

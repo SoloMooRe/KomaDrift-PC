@@ -44,7 +44,6 @@ private data class PersistedPrefs(
     val novelTheme: String = NovelTheme.DARK.key,
     val offlineOnly: Boolean = false,
     val darkTheme: Boolean = true,
-    val highRefreshRate: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val disableAutoTracking: Boolean = false,
     val libraryViewMode: String = LibraryViewMode.LIST.key,
@@ -170,9 +169,6 @@ class AppPreferences(
 
     private val _darkTheme = MutableStateFlow(current.darkTheme)
     val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
-
-    private val _highRefreshRate = MutableStateFlow(current.highRefreshRate)
-    val highRefreshRate: StateFlow<Boolean> = _highRefreshRate.asStateFlow()
 
     private val _autoCheckUpdates = MutableStateFlow(current.autoCheckUpdates)
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
@@ -320,11 +316,6 @@ class AppPreferences(
     fun setDarkTheme(enabled: Boolean) {
         _darkTheme.value = enabled
         update { it.copy(darkTheme = enabled) }
-    }
-
-    fun setHighRefreshRate(enabled: Boolean) {
-        _highRefreshRate.value = enabled
-        update { it.copy(highRefreshRate = enabled) }
     }
 
     fun setAutoCheckUpdates(enabled: Boolean) {

@@ -50,8 +50,8 @@ private data class StoredCookie(
 
 /**
  * Persistent disk-backed CookieJar for KomaDrift PC.
- * Saves site session cookies in %APPDATA%\KomaDriftPC\cookies.json and supports
- * importing cookies pasted from a desktop browser for authenticated site access.
+ * Saves site session cookies in %APPDATA%\KomaDriftPC\cookies.json and stores
+ * browser-captured cookies for authenticated site access.
  */
 class WebViewCookieJar(
     private val fileProvider: () -> File = { AppPaths.cookiesFile }
@@ -134,59 +134,6 @@ class WebViewCookieJar(
     }
 
     /**
-     * Imports a raw browser `Cookie` header string (e.g. `name1=val1; name2=val2`)
-     * for one or more site URLs/domains so authenticated OkHttp requests include them.
-     */
-    fun importCookieHeader(rawCookieHeader: String, urls: List<String>): Int {
-        val cleaned = rawCookieHeader.trim()
-            .removePrefix("Cookie:")
-            .removePrefix("cookie:")
-            .trim()
-        if (cleaned.isBlank()) return 0
-
-        val pairs = cleaned.split(";")
-            .mapNotNull { part ->
-                val idx = part.indexOf('=')
-                if (idx <= 0) null
-                else {
-                    val k = part.substring(0, idx).trim()
-                    val v = part.substring(idx + 1).trim()
-                    if (k.isBlank()) null else k to v
-                }
-            }
-        if (pairs.isEmpty()) return 0
-
-        val expires = System.currentTimeMillis() + 365L * 24L * 60L * 60L * 1000L
-        var imported = 0
-        synchronized(lock) {
-            urls.forEach { rawUrl ->
-                val httpUrl = (if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl").toHttpUrlOrNull()
-                    ?: return@forEach
-                val host = httpUrl.host.lowercase()
-                val rootDomain = extractRootDomain(host)
-                val list = store.getOrPut(rootDomain) { mutableListOf() }
-                pairs.forEach { (k, v) ->
-                    try {
-                        val cookie = Cookie.Builder()
-                            .name(k)
-                            .value(v)
-                            .domain(rootDomain)
-                            .path("/")
-                            .expiresAt(expires)
-                            .build()
-                        list.removeAll { it.name == cookie.name && it.path == cookie.path }
-                        list.add(cookie)
-                        imported++
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-        }
-        persistToDisk()
-        return imported
-    }
-
-    /**
      * Imports full browser cookies captured via Chrome DevTools Protocol (preserving HttpOnly, Secure, domain, path, expires).
      */
     fun importCapturedCookies(cookies: List<CapturedCookie>): Int {
@@ -220,11 +167,6 @@ class WebViewCookieJar(
         }
         persistToDisk()
         return imported
-    }
-
-    fun hasCookiesFor(url: String): Boolean {
-        val httpUrl = (if (url.startsWith("http")) url else "https://$url").toHttpUrlOrNull() ?: return false
-        return loadForRequest(httpUrl).isNotEmpty()
     }
 
     fun clearCookiesForDomains(domains: List<String>) {

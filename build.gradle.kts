@@ -76,11 +76,8 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
-    implementation(compose.foundation)
-    implementation(compose.ui)
 
-    // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    // Coroutines (kotlinx-coroutines-swing transitively exports kotlinx-coroutines-core)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
 
     // Networking & Parsing
@@ -120,14 +117,7 @@ compose.desktop {
 
             modules(
                 "java.instrument",
-                "java.logging",
-                "java.management",
-                "java.naming",
-                "java.net.http",
-                "java.prefs",
-                "java.scripting",
                 "java.sql",
-                "java.xml",
                 "jdk.charsets",
                 "jdk.crypto.cryptoki",
                 "jdk.crypto.ec",

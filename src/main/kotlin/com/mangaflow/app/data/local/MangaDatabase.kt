@@ -235,9 +235,7 @@ class MangaDatabase private constructor(initialDbFile: File) {
             }
 
             newDbFile.parentFile?.mkdirs()
-            if (activeDbFile.exists() && !newDbFile.exists()) {
-                activeDbFile.copyTo(newDbFile, overwrite = true)
-            } else if (activeDbFile.exists()) {
+            if (activeDbFile.exists()) {
                 activeDbFile.copyTo(newDbFile, overwrite = true)
             }
 

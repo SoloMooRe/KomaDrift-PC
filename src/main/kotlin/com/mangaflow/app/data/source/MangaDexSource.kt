@@ -26,7 +26,6 @@ class MangaDexSource(
         loginUrl = "https://mangadex.org",
         languages = setOf(MangaLanguage.RU, MangaLanguage.EN),
         supportsDirectLogin = false,
-        supportsTokenAuth = true,
         description = "Международный каталог манги на русском и английском (API v5)"
     )
 

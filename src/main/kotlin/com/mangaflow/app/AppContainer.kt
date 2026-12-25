@@ -22,7 +22,6 @@ class AppContainer(
     val sourceRegistry = SourceRegistry(networkModule.okHttpClient)
     val updateManager = AppUpdateManager(
         client = networkModule.okHttpClient,
-        preferences = preferences,
         onRequestAppExit = onRequestAppExit
     )
     val downloadManager = ChapterDownloadManager(

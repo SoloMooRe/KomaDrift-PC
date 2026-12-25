@@ -48,13 +48,9 @@ class ActiveBrowserLoginHandle {
     private val finishRequested = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
     private val processRef = AtomicReference<Process?>(null)
-    private val browserWsRef = AtomicReference<String?>(null)
 
-    internal fun attach(process: Process, browserWsUrl: String?) {
+    internal fun attach(process: Process) {
         processRef.set(process)
-        if (!browserWsUrl.isNullOrBlank()) {
-            browserWsRef.set(browserWsUrl)
-        }
     }
 
     fun requestFinishNow() {
@@ -449,7 +445,7 @@ class DesktopBrowserAuth(
             )
         }
 
-        handle.attach(process, null)
+        handle.attach(process)
         var browserCdp: CdpClient? = null
 
         try {
@@ -466,7 +462,6 @@ class DesktopBrowserAuth(
                 }
             val (browserWsUrl, browserUserAgent) = versionInfo
 
-            handle.attach(process, browserWsUrl)
             browserCdp = CdpClient(cdpHttpClient, browserWsUrl)
 
             // If user explicitly logged out of this site earlier, clear its old cookies & reload login page

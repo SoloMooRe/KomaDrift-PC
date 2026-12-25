@@ -118,7 +118,6 @@ fun MangaDetailsScreen(
 
     var details by remember(mangaKey) { mutableStateOf<MangaDetails?>(null) }
     var firstChapterProbedPaid by remember(mangaKey) { mutableStateOf(false) }
-    var isProbingFirstChapter by remember(mangaKey) { mutableStateOf(false) }
     var alternativeSources by remember(mangaKey) {
         mutableStateOf(repository.getKnownAlternativeSources(mangaKey))
     }
@@ -191,16 +190,12 @@ fun MangaDetailsScreen(
         firstChapterProbedPaid = false
         val ch = firstChapter ?: return@LaunchedEffect
         if (ch.isPaid || ch.uniqueKey in downloadedKeys) {
-            isProbingFirstChapter = false
             return@LaunchedEffect
         }
-        isProbingFirstChapter = true
         firstChapterProbedPaid = try {
             repository.isChapterLockedOrPaidOnSource(ch)
         } catch (_: Exception) {
             false
-        } finally {
-            isProbingFirstChapter = false
         }
     }
 

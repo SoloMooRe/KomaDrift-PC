@@ -21,7 +21,6 @@ class MangaPillSource(
         loginUrl = "https://mangapill.com",
         languages = setOf(MangaLanguage.EN),
         supportsDirectLogin = false,
-        supportsTokenAuth = false,
         description = "Быстрый англоязычный каталог популярной манги"
     )
 
