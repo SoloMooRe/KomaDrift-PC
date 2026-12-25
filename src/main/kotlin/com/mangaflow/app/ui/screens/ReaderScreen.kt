@@ -149,6 +149,7 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.maxBitmapSize
 import coil3.size.Size as CoilSize
+import com.mangaflow.app.data.cache.ReaderFrameCacheManager
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ImageServerOption
@@ -204,6 +205,7 @@ fun ReaderScreen(
     val readerPageWidthPercent by repository.preferences.readerPageWidthPercent.collectAsState()
     val readerImageZoom by repository.preferences.readerImageZoom.collectAsState()
     val readerDisableSmoothing by repository.preferences.readerDisableSmoothing.collectAsState()
+    val autoDownloadOnRead by repository.preferences.autoDownloadOnRead.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
     val novelTheme by repository.preferences.novelTheme.collectAsState()
@@ -271,6 +273,12 @@ fun ReaderScreen(
         try {
             focusRequester.requestFocus()
         } catch (_: Throwable) {
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            repository.frameCache.onReaderClosed()
         }
     }
 
@@ -360,6 +368,28 @@ fun ReaderScreen(
     val prevChapter: ChapterItem? = if (currentIdxInList > 0) sortedChapters[currentIdxInList - 1] else null
     val nextChapter: ChapterItem? =
         if (currentIdxInList in 0 until sortedChapters.lastIndex) sortedChapters[currentIdxInList + 1] else null
+
+    // Sequential frame prefetcher: caches 100% of the currently reading chapter FIRST,
+    // and ONLY THEN prefetches the next chapter into the 500 MB frame cache.
+    LaunchedEffect(contentLoadVersion, currentChapter?.uniqueKey, nextChapter?.uniqueKey, selectedServerId) {
+        val cur = currentChapter ?: return@LaunchedEffect
+        val pages = (content as? ChapterContent.Pages)?.pages ?: return@LaunchedEffect
+        if (pages.isEmpty()) return@LaunchedEffect
+        repository.frameCache.startReadingPrefetch(
+            currentChapter = cur,
+            currentPages = pages,
+            nextChapter = nextChapter,
+            serverId = selectedServerId,
+            resolveNextChapterPages = { next -> repository.resolvePagesForPrefetch(next) }
+        )
+    }
+
+    // Auto-download opened chapter into Downloads when "Автоскачка при чтении" is enabled
+    LaunchedEffect(autoDownloadOnRead, contentLoadVersion, currentChapter?.uniqueKey) {
+        val cur = currentChapter ?: return@LaunchedEffect
+        if (content == null || !autoDownloadOnRead) return@LaunchedEffect
+        repository.autoDownloadChapterIfNeeded(mangaKey, cur)
+    }
 
     fun switchToChapter(target: ChapterItem, markCurrentFinished: Boolean) {
         scope.launch {
@@ -886,6 +916,9 @@ fun ReaderScreen(
                                         itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
                                             ReaderPageImage(
                                                 page = page,
+                                                chapterKey = loadedChapter?.uniqueKey.orEmpty(),
+                                                serverId = selectedServerId,
+                                                frameCache = repository.frameCache,
                                                 disableSmoothing = readerDisableSmoothing,
                                                 modifier = Modifier.width(scaledWidth)
                                             )
@@ -937,6 +970,9 @@ fun ReaderScreen(
                             val isActivePage = pageIdx == pagerState.currentPage
                             DesktopZoomablePage(
                                 page = pages[pageIdx],
+                                chapterKey = loadedChapter?.uniqueKey.orEmpty(),
+                                serverId = selectedServerId,
+                                frameCache = repository.frameCache,
                                 isActivePage = isActivePage,
                                 zoom = readerImageZoom,
                                 offset = if (isActivePage) pagedOffset else Offset.Zero,
@@ -1971,12 +2007,27 @@ private fun chooseReaderSamplingMode(effectiveScale: Float, disableSmoothing: Bo
 }
 
 @Composable
-private fun rememberReaderPageRequest(page: PageItem): ImageRequest = remember(page) {
+private fun rememberReaderPageRequest(
+    page: PageItem,
+    chapterKey: String,
+    serverId: String?,
+    frameCache: ReaderFrameCacheManager
+): ImageRequest = remember(page, chapterKey, serverId) {
+    val cachedFile = if (page.localPath.isNullOrBlank() && chapterKey.isNotBlank()) {
+        frameCache.getExistingCachedFile(chapterKey, page.index, serverId)
+    } else {
+        null
+    }
+    val data: Any = when {
+        !page.localPath.isNullOrBlank() -> File(page.localPath)
+        cachedFile != null -> cachedFile
+        else -> page.imageUrl
+    }
     val builder = ImageRequest.Builder(PlatformContext.INSTANCE)
-        .data(if (!page.localPath.isNullOrBlank()) File(page.localPath) else page.imageUrl)
+        .data(data)
         .size(CoilSize.ORIGINAL)
         .maxBitmapSize(CoilSize(4096, 16384))
-    if (!page.referer.isNullOrBlank() && page.localPath.isNullOrBlank()) {
+    if (data is String && !page.referer.isNullOrBlank()) {
         builder.httpHeaders(
             NetworkHeaders.Builder()
                 .set("Referer", page.referer)
@@ -2003,6 +2054,9 @@ private fun rememberManagedSkiaImage(coilImage: BitmapImage): SkiaImage {
 @Composable
 private fun DesktopZoomablePage(
     page: PageItem,
+    chapterKey: String,
+    serverId: String?,
+    frameCache: ReaderFrameCacheManager,
     isActivePage: Boolean,
     zoom: Float,
     offset: Offset,
@@ -2013,7 +2067,7 @@ private fun DesktopZoomablePage(
     onCenterClick: () -> Unit,
     onRightZoneClick: () -> Unit
 ) {
-    val request = rememberReaderPageRequest(page)
+    val request = rememberReaderPageRequest(page, chapterKey, serverId, frameCache)
     val painter = rememberAsyncImagePainter(
         model = request,
         filterQuality = if (disableSmoothing) FilterQuality.None else FilterQuality.Medium
@@ -2157,10 +2211,13 @@ private fun DesktopZoomablePage(
 @Composable
 private fun ReaderPageImage(
     page: PageItem,
+    chapterKey: String,
+    serverId: String?,
+    frameCache: ReaderFrameCacheManager,
     disableSmoothing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val request = rememberReaderPageRequest(page)
+    val request = rememberReaderPageRequest(page, chapterKey, serverId, frameCache)
     val painter = rememberAsyncImagePainter(
         model = request,
         filterQuality = if (disableSmoothing) FilterQuality.None else FilterQuality.Medium

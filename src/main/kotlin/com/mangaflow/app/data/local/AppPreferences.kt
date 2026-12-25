@@ -46,6 +46,8 @@ private data class PersistedPrefs(
     val darkTheme: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val disableAutoTracking: Boolean = false,
+    val autoDownloadOnRead: Boolean = false,
+    val lastCacheCleanupAt: Long = 0L,
     val libraryViewMode: String = LibraryViewMode.LIST.key,
     val authStates: Map<String, SourceAuthState> = emptyMap(),
     val windowWidth: Int = 1280,
@@ -175,6 +177,12 @@ class AppPreferences(
 
     private val _disableAutoTracking = MutableStateFlow(current.disableAutoTracking)
     val disableAutoTracking: StateFlow<Boolean> = _disableAutoTracking.asStateFlow()
+
+    private val _autoDownloadOnRead = MutableStateFlow(current.autoDownloadOnRead)
+    val autoDownloadOnRead: StateFlow<Boolean> = _autoDownloadOnRead.asStateFlow()
+
+    private val _lastCacheCleanupAt = MutableStateFlow(current.lastCacheCleanupAt)
+    val lastCacheCleanupAt: StateFlow<Long> = _lastCacheCleanupAt.asStateFlow()
 
     private val _libraryViewMode = MutableStateFlow(LibraryViewMode.fromKey(current.libraryViewMode))
     val libraryViewMode: StateFlow<LibraryViewMode> = _libraryViewMode.asStateFlow()
@@ -326,6 +334,16 @@ class AppPreferences(
     fun setDisableAutoTracking(enabled: Boolean) {
         _disableAutoTracking.value = enabled
         update { it.copy(disableAutoTracking = enabled) }
+    }
+
+    fun setAutoDownloadOnRead(enabled: Boolean) {
+        _autoDownloadOnRead.value = enabled
+        update { it.copy(autoDownloadOnRead = enabled) }
+    }
+
+    fun setLastCacheCleanupAt(timestampMs: Long) {
+        _lastCacheCleanupAt.value = timestampMs
+        update { it.copy(lastCacheCleanupAt = timestampMs) }
     }
 
     fun setLibraryViewMode(mode: LibraryViewMode) {

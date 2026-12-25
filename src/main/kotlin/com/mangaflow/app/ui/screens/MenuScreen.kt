@@ -27,9 +27,12 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BookmarkRemove
+import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -46,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +76,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun MenuScreen(
@@ -89,6 +96,9 @@ fun MenuScreen(
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     val darkTheme by repository.preferences.darkTheme.collectAsState()
     val disableAutoTracking by repository.preferences.disableAutoTracking.collectAsState()
+    val autoDownloadOnRead by repository.preferences.autoDownloadOnRead.collectAsState()
+    val lastCacheCleanupAt by repository.preferences.lastCacheCleanupAt.collectAsState()
+    val cacheSizeBytes by repository.frameCache.cacheSizeBytes.collectAsState()
     val autoCheckUpdates by repository.preferences.autoCheckUpdates.collectAsState()
     val currentDataDir by AppPaths.dataDirFlow.collectAsState()
     val updateState by updateManager.state.collectAsState()
@@ -106,6 +116,12 @@ fun MenuScreen(
     var migratingFolder by remember { mutableStateOf(false) }
     var folderStatusMsg by remember { mutableStateOf<String?>(null) }
     var folderStatusIsError by remember { mutableStateOf(false) }
+    var clearingCache by remember { mutableStateOf(false) }
+    var cacheStatusMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        repository.frameCache.refreshCacheSize()
+    }
 
     fun applyNewFolder(target: File) {
         scope.launch {
@@ -259,6 +275,29 @@ fun MenuScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("Автоскачка при чтении", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "Открываемые главы сразу скачиваются и сохраняются в «Загрузки»",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = autoDownloadOnRead,
+                                    onCheckedChange = { repository.preferences.setAutoDownloadOnRead(it) }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                     Icon(Icons.Rounded.BookmarkRemove, contentDescription = null, modifier = Modifier.size(19.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Column {
@@ -373,6 +412,97 @@ fun MenuScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+
+                // Reader frame cache & prefetch card (500 MB cap, weekly auto-cleanup, manual clear)
+                item {
+                    val cacheMb = cacheSizeBytes / (1024.0 * 1024.0)
+                    val lastCleanupText = remember(lastCacheCleanupAt) {
+                        if (lastCacheCleanupAt > 0L) {
+                            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(lastCacheCleanupAt))
+                        } else {
+                            "ещё не выполнялась"
+                        }
+                    }
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cached,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Кэш фреймов и предзагрузка", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "Занято: %.1f МБ / 500 МБ • автоочистка раз в неделю (посл.: %s)".format(cacheMb, lastCleanupText),
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "При чтении полностью предзагружается текущая глава, затем следующая. При превышении 500 МБ удаляется всё, кроме читаемой и следующей главы. Данные входа и скачанные вручную главы не затрагиваются.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (!cacheStatusMsg.isNullOrBlank()) {
+                                Text(
+                                    text = cacheStatusMsg!!,
+                                    fontSize = 12.sp,
+                                    color = MintSuccess
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    enabled = !clearingCache,
+                                    onClick = {
+                                        scope.launch {
+                                            clearingCache = true
+                                            cacheStatusMsg = null
+                                            val freed = repository.frameCache.clearAllCacheManually()
+                                            clearingCache = false
+                                            val freedMb = freed / (1024.0 * 1024.0)
+                                            cacheStatusMsg = "Кэш очищен (освобождено %.1f МБ). Логин и загрузки сохранены.".format(freedMb)
+                                        }
+                                    },
+                                    modifier = Modifier.height(38.dp)
+                                ) {
+                                    if (clearingCache) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Очистка...", fontSize = 13.sp)
+                                    } else {
+                                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Очистить кэш", fontSize = 13.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

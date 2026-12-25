@@ -33,6 +33,7 @@ data_root.txt
 manga_downloads/
 browser_auth_profile/
 image_cache/
+reader_page_cache/
 updates/
 
 # IDE, Editor & OS files

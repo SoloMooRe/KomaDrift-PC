@@ -326,6 +326,7 @@ fun main() = application {
         val offlineOnly by container.preferences.offlineOnlyMode.collectAsState()
 
         LaunchedEffect(Unit) {
+            container.frameCache.runWeeklyCleanupIfDue()
             if (autoCheckUpdates && !offlineOnly) {
                 container.updateManager.checkForUpdates(silentIfUpToDate = true)
             }

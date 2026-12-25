@@ -153,7 +153,7 @@ class NetworkModule(
         .diskCache {
             DiskCache.Builder()
                 .directory(AppPaths.imageCacheDir.toOkioPath())
-                .maxSizeBytes(400L * 1024L * 1024L)
+                .maxSizeBytes(100L * 1024L * 1024L)
                 .build()
         }
         .build()

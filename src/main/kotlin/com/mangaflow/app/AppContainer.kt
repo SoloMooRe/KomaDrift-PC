@@ -1,6 +1,7 @@
 package com.mangaflow.app
 
 import coil3.SingletonImageLoader
+import com.mangaflow.app.data.cache.ReaderFrameCacheManager
 import com.mangaflow.app.data.download.ChapterDownloadManager
 import com.mangaflow.app.data.local.AppPaths
 import com.mangaflow.app.data.local.AppPreferences
@@ -24,17 +25,24 @@ class AppContainer(
         client = networkModule.okHttpClient,
         onRequestAppExit = onRequestAppExit
     )
+    val frameCache = ReaderFrameCacheManager(
+        client = networkModule.okHttpClient,
+        preferences = preferences,
+        imageLoaderProvider = { networkModule.imageLoader }
+    )
     val downloadManager = ChapterDownloadManager(
         client = networkModule.okHttpClient,
         sourceRegistry = sourceRegistry,
         downloadDao = database.downloadDao(),
         libraryDao = database.libraryDao(),
-        preferences = preferences
+        preferences = preferences,
+        frameCache = frameCache
     )
     val repository = MangaRepository(
         preferences = preferences,
         sourceRegistry = sourceRegistry,
         downloadManager = downloadManager,
+        frameCache = frameCache,
         cookieJar = networkModule.cookieJar,
         okHttpClient = networkModule.okHttpClient,
         libraryDao = database.libraryDao(),

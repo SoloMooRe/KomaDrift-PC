@@ -1,5 +1,6 @@
 package com.mangaflow.app.data.repository
 
+import com.mangaflow.app.data.cache.ReaderFrameCacheManager
 import com.mangaflow.app.data.download.ChapterDownloadManager
 import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.local.ChapterProgressEntity
@@ -21,6 +22,7 @@ import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.network.BrowserAuthCapture
 import com.mangaflow.app.data.network.DesktopBrowserAuth
 import com.mangaflow.app.data.network.WebViewCookieJar
@@ -59,6 +61,7 @@ class MangaRepository(
     val preferences: AppPreferences,
     val sourceRegistry: SourceRegistry,
     val downloadManager: ChapterDownloadManager,
+    val frameCache: ReaderFrameCacheManager,
     private val cookieJar: WebViewCookieJar,
     private val okHttpClient: OkHttpClient,
     private val libraryDao: LibraryDao,
@@ -477,16 +480,61 @@ class MangaRepository(
         if (!offlinePages.isNullOrEmpty()) {
             return ChapterContent.Pages(offlinePages, isOffline = true)
         }
+        val preferredServer = preferences.getImageServer(chapter.sourceId)
+        val cachedPages = frameCache.getCachedChapterPages(chapter.uniqueKey, preferredServer)
+        if (!cachedPages.isNullOrEmpty()) {
+            return ChapterContent.Pages(cachedPages, isOffline = false)
+        }
         if (preferences.offlineOnlyMode.value) {
             throw IllegalStateException("Включён оффлайн-режим. Сначала скачайте эту главу.")
         }
         val src = source ?: throw IllegalStateException("Источник не найден")
-        val preferredServer = preferences.getImageServer(chapter.sourceId)
         val onlinePages = src.getChapterPages(chapter, preferredServer)
         if (onlinePages.isEmpty()) {
             throw IllegalStateException("Не удалось загрузить страницы. Возможно, глава платная или требуется вход в аккаунт.")
         }
-        return ChapterContent.Pages(onlinePages, isOffline = false)
+        val hydrated = frameCache.overlayCachedLocalPaths(chapter.uniqueKey, preferredServer, onlinePages)
+        return ChapterContent.Pages(hydrated, isOffline = false)
+    }
+
+    /**
+     * Resolves page URLs for prefetching the next chapter (only called AFTER current chapter is 100% cached).
+     * Returns null if offline-only mode is active, chapter is a novel, or chapter is already manually downloaded.
+     */
+    suspend fun resolvePagesForPrefetch(chapter: ChapterItem): List<PageItem>? {
+        if (preferences.offlineOnlyMode.value) return null
+        val source = sourceRegistry.getById(chapter.sourceId) ?: return null
+        if (chapter.contentType == ContentType.RANOBE || source.info.contentType == ContentType.RANOBE) return null
+        if (downloadDao.getByChapterKey(chapter.uniqueKey) != null) return null
+        val preferredServer = preferences.getImageServer(chapter.sourceId)
+        val cached = frameCache.getCachedChapterPages(chapter.uniqueKey, preferredServer)
+        if (!cached.isNullOrEmpty()) return cached
+        return try {
+            source.getChapterPages(chapter, preferredServer).takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * When "Автоскачка при чтении" is enabled, immediately enqueues the opened chapter into Downloads
+     * unless it is already downloaded or offline-only mode is enabled.
+     */
+    suspend fun autoDownloadChapterIfNeeded(mangaKey: String, chapter: ChapterItem) {
+        if (!preferences.autoDownloadOnRead.value || preferences.offlineOnlyMode.value) return
+        if (downloadDao.getByChapterKey(chapter.uniqueKey) != null) return
+        val manga = getCachedManga(mangaKey)
+            ?: libraryDao.getManga(mangaKey)?.toMangaItem()
+            ?: MangaItem(
+                sourceId = chapter.sourceId,
+                sourceName = sourceRegistry.getById(chapter.sourceId)?.info?.name ?: chapter.sourceId,
+                id = chapter.mangaId,
+                title = chapter.mangaId,
+                coverUrl = "",
+                language = chapter.language,
+                contentType = chapter.contentType
+            )
+        downloadManager.enqueueDownload(manga, chapter)
     }
 
     suspend fun saveToLibrary(

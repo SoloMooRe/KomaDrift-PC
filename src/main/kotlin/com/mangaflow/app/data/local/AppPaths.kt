@@ -77,6 +77,9 @@ object AppPaths {
     val imageCacheDir: File
         get() = File(cacheDir, "image_cache").apply { mkdirs() }
 
+    val readerCacheDir: File
+        get() = File(cacheDir, "reader_page_cache").apply { mkdirs() }
+
     val updatesDir: File
         get() = File(cacheDir, "updates").apply { mkdirs() }
 

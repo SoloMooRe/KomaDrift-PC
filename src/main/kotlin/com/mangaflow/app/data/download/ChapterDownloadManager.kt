@@ -2,6 +2,7 @@ package com.mangaflow.app.data.download
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.mangaflow.app.data.cache.ReaderFrameCacheManager
 import com.mangaflow.app.data.local.AppPaths
 import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.local.DownloadDao
@@ -37,6 +38,7 @@ class ChapterDownloadManager(
     private val downloadDao: DownloadDao,
     private val libraryDao: LibraryDao,
     private val preferences: AppPreferences? = null,
+    private val frameCache: ReaderFrameCacheManager? = null,
     private val downloadsRootProvider: () -> File = { AppPaths.downloadsDir }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -168,19 +170,27 @@ class ChapterDownloadManager(
                     )
                 )
 
-                val reqBuilder = Request.Builder().url(page.imageUrl)
-                if (!page.referer.isNullOrBlank()) {
-                    reqBuilder.header("Referer", page.referer)
-                }
-                client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Ошибка загрузки стр. ${idx + 1} (HTTP ${resp.code})")
-                    }
-                    val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
-                    val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
+                val cachedFile = frameCache?.getExistingCachedFile(key, page.index, preferredServer)
+                if (cachedFile != null && cachedFile.exists() && cachedFile.length() > 0L) {
+                    val ext = guessExtension(null, page.imageUrl)
                     val outFile = File(dir, "%04d.%s".format(idx, ext))
-                    outFile.writeBytes(bytes)
-                    totalBytes += bytes.size
+                    cachedFile.copyTo(outFile, overwrite = true)
+                    totalBytes += outFile.length()
+                } else {
+                    val reqBuilder = Request.Builder().url(page.imageUrl)
+                    if (!page.referer.isNullOrBlank()) {
+                        reqBuilder.header("Referer", page.referer)
+                    }
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("Ошибка загрузки стр. ${idx + 1} (HTTP ${resp.code})")
+                        }
+                        val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
+                        val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
+                        val outFile = File(dir, "%04d.%s".format(idx, ext))
+                        outFile.writeBytes(bytes)
+                        totalBytes += bytes.size
+                    }
                 }
             }
 
