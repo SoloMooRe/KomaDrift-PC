@@ -231,7 +231,11 @@ object TitleGrouping {
                 addedAt = members.minOf { it.addedAt },
                 lastReadAt = maxOf(primary.lastReadAt, latestRead?.lastReadAt ?: 0L),
                 lastReadChapterId = primary.lastReadChapterId ?: latestRead?.lastReadChapterId,
-                lastReadChapterTitle = primary.lastReadChapterTitle ?: latestRead?.lastReadChapterTitle
+                lastReadChapterTitle = primary.lastReadChapterTitle ?: latestRead?.lastReadChapterTitle,
+                watchNewChapters = members.any { it.watchNewChapters },
+                knownChapterCount = members.maxOf { it.knownChapterCount },
+                lastKnownChapterNumber = members.maxOf { it.lastKnownChapterNumber },
+                newChaptersCount = members.maxOf { it.newChaptersCount }
             )
             GroupedLibraryEntry(primary = mergedPrimary, members = members)
         }
@@ -244,15 +248,18 @@ data class GroupedLibraryEntry(
 ) {
     val allKeys: Set<String> get() = members.map { it.uniqueKey }.toSet()
     val distinctSourceCount: Int get() = members.map { it.sourceId }.distinct().size
+    val newChaptersCount: Int get() = members.maxOfOrNull { it.newChaptersCount } ?: 0
 }
 
 /**
  * Fast O(1) lookup index matching catalog / search items against the user's Library
- * by exact uniqueKey OR normalized original/alternative title across different sites.
+ * (and tracked ongoing titles with new chapters) by exact uniqueKey OR normalized original/alternative title.
  */
-class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
+class LibraryStatusIndex(allEntries: List<LibraryMangaEntity>) {
     private val byUniqueKey = HashMap<String, LibraryMangaEntity>()
     private val byTitleKey = HashMap<String, LibraryMangaEntity>()
+    private val newCountByUniqueKey = HashMap<String, Int>()
+    private val newCountByTitleKey = HashMap<String, Int>()
 
     init {
         val priority = mapOf(
@@ -270,10 +277,24 @@ class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
             }
         }
 
-        libraryEntries.filter { it.inLibrary }.forEach { entity ->
-            byUniqueKey[entity.uniqueKey] = entity
+        allEntries.forEach { entity ->
             val keys = TitleGrouping.extractKeys(entity.toMangaItem())
-            keys.forEach { k -> putWithPriority(byTitleKey, k, entity) }
+            if (entity.inLibrary) {
+                byUniqueKey[entity.uniqueKey] = entity
+                keys.forEach { k -> putWithPriority(byTitleKey, k, entity) }
+            }
+            if (entity.newChaptersCount > 0) {
+                val prevU = newCountByUniqueKey[entity.uniqueKey] ?: 0
+                if (entity.newChaptersCount > prevU) {
+                    newCountByUniqueKey[entity.uniqueKey] = entity.newChaptersCount
+                }
+                keys.forEach { k ->
+                    val prevT = newCountByTitleKey[k] ?: 0
+                    if (entity.newChaptersCount > prevT) {
+                        newCountByTitleKey[k] = entity.newChaptersCount
+                    }
+                }
+            }
         }
     }
 
@@ -294,4 +315,20 @@ class LibraryStatusIndex(libraryEntries: List<LibraryMangaEntity>) {
     }
 
     fun findCategory(item: MangaItem): LibraryCategory? = findMatchingEntity(item)?.category
+
+    fun findNewChaptersCount(item: MangaItem): Int {
+        var best = newCountByUniqueKey[item.uniqueKey] ?: 0
+        item.groupedSources.forEach { member ->
+            best = maxOf(best, newCountByUniqueKey[member.uniqueKey] ?: 0)
+        }
+        for (k in TitleGrouping.extractKeys(item)) {
+            best = maxOf(best, newCountByTitleKey[k] ?: 0)
+        }
+        for (member in item.groupedSources) {
+            for (k in TitleGrouping.extractKeys(member)) {
+                best = maxOf(best, newCountByTitleKey[k] ?: 0)
+            }
+        }
+        return best
+    }
 }

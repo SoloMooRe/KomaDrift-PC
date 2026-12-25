@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -305,6 +306,7 @@ fun MangaGridCard(
     rating: String = "",
     categoryBadge: String? = null,
     downloadedCount: Int = 0,
+    newChaptersCount: Int = 0,
     onClick: () -> Unit,
     onEditCategoryClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -350,30 +352,38 @@ fun MangaGridCard(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(Modifier.width(3.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SmallBadge(
-                            text = langBadge,
-                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                            contentColor = Color.White
-                        )
-                        if (onEditCategoryClick != null && hovered) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.78f),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(onClick = onEditCategoryClick)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Категория",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SmallBadge(
+                                text = langBadge,
+                                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                                contentColor = Color.White
+                            )
+                            if (onEditCategoryClick != null && hovered) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.78f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onEditCategoryClick)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Категория",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
+                        }
+                        if (newChaptersCount > 0) {
+                            NewChaptersBadgeCircle(count = newChaptersCount)
                         }
                     }
                 }
@@ -481,6 +491,38 @@ fun MangaGridCard(
                 modifier = Modifier
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .height(34.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun NewChaptersBadgeCircle(
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    if (count <= 0) return
+    val label = if (count > 99) "99+" else "$count"
+    Surface(
+        color = Color(0xFFE53935),
+        contentColor = Color.White,
+        shape = CircleShape,
+        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.92f)),
+        shadowElevation = 3.dp,
+        modifier = modifier
+            .height(24.dp)
+            .widthIn(min = 24.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = if (label.length > 1) 6.dp else 0.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
             )
         }
     }

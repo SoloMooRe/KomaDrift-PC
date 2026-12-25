@@ -97,8 +97,8 @@ fun CatalogScreen(
         repository.preferences.ranobeLanguage.collectAsState()
     }
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
-    val libraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
-    val libraryStatusIndex = remember(libraryItems) { LibraryStatusIndex(libraryItems) }
+    val allTrackedEntries by repository.observeAllMangaEntries().collectAsState(initial = emptyList())
+    val libraryStatusIndex = remember(allTrackedEntries) { LibraryStatusIndex(allTrackedEntries) }
     val typeSources = remember(contentType) { repository.sourceRegistry.getInfoByType(contentType) }
     val enabledCountForType = remember(enabledSources, typeSources) {
         typeSources.count { it.id in enabledSources }
@@ -461,6 +461,7 @@ fun CatalogScreen(
                                 item.sourceName
                             }
                             val syncedLibraryStatus = libraryStatusIndex.findCategory(item)?.labelRu
+                            val newChaptersCount = libraryStatusIndex.findNewChaptersCount(item)
                             MangaGridCard(
                                 title = item.title,
                                 coverUrl = item.coverUrl,
@@ -468,6 +469,7 @@ fun CatalogScreen(
                                 langBadge = item.language.badge,
                                 rating = item.rating,
                                 categoryBadge = syncedLibraryStatus,
+                                newChaptersCount = newChaptersCount,
                                 onClick = {
                                     repository.cacheManga(item)
                                     repository.saveCatalogCache(

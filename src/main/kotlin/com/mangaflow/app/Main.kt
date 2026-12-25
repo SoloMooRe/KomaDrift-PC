@@ -77,6 +77,7 @@ import com.mangaflow.app.ui.screens.ReaderScreen
 import com.mangaflow.app.ui.screens.SourcesScreen
 import com.mangaflow.app.ui.screens.WebLoginScreen
 import com.mangaflow.app.ui.theme.MangaFlowTheme
+import kotlinx.coroutines.launch
 import org.jetbrains.skia.Image as SkiaImage
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
@@ -326,7 +327,10 @@ fun main() = application {
         val offlineOnly by container.preferences.offlineOnlyMode.collectAsState()
 
         LaunchedEffect(Unit) {
-            container.frameCache.runWeeklyCleanupIfDue()
+            launch { container.frameCache.runWeeklyCleanupIfDue() }
+            if (!offlineOnly) {
+                launch { container.repository.checkWatchedTitlesForNewChapters() }
+            }
             if (autoCheckUpdates && !offlineOnly) {
                 container.updateManager.checkForUpdates(silentIfUpToDate = true)
             }

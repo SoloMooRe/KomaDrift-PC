@@ -36,7 +36,11 @@ data class LibraryMangaEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L,
     val lastReadChapterId: String? = null,
-    val lastReadChapterTitle: String? = null
+    val lastReadChapterTitle: String? = null,
+    val watchNewChapters: Boolean = false,
+    val knownChapterCount: Int = 0,
+    val lastKnownChapterNumber: Double = -1.0,
+    val newChaptersCount: Int = 0
 ) {
     fun toMangaItem(): MangaItem = MangaItem(
         sourceId = sourceId,
@@ -91,19 +95,30 @@ data class DownloadedChapterEntity(
 
 interface LibraryDao {
     fun observeLibrary(): Flow<List<LibraryMangaEntity>>
+    fun observeAllEntries(): Flow<List<LibraryMangaEntity>>
     fun observeManga(uniqueKey: String): Flow<LibraryMangaEntity?>
     suspend fun getAllInLibrary(): List<LibraryMangaEntity>
+    suspend fun getAllWatchedForUpdates(): List<LibraryMangaEntity>
     suspend fun getManga(uniqueKey: String): LibraryMangaEntity?
     suspend fun upsert(entity: LibraryMangaEntity)
     suspend fun updateCategory(uniqueKey: String, categoryKey: String)
     suspend fun removeFromLibrary(uniqueKey: String)
     suspend fun updateLastRead(uniqueKey: String, timestamp: Long, chapterId: String, chapterTitle: String)
     suspend fun updateLocalCover(uniqueKey: String, path: String)
+    suspend fun updateChapterWatchState(
+        uniqueKey: String,
+        watchNewChapters: Boolean,
+        knownChapterCount: Int,
+        lastKnownChapterNumber: Double,
+        newChaptersCount: Int,
+        status: String? = null
+    )
 }
 
 interface ProgressDao {
     fun observeAll(): Flow<List<ChapterProgressEntity>>
     fun observeForManga(mangaKey: String): Flow<List<ChapterProgressEntity>>
+    suspend fun getReadChapterIdsForManga(mangaKey: String): Set<String>
     suspend fun getProgress(chapterKey: String): ChapterProgressEntity?
     suspend fun upsert(entity: ChapterProgressEntity)
 }
@@ -165,10 +180,33 @@ class MangaDatabase private constructor(initialDbFile: File) {
                         addedAt INTEGER NOT NULL,
                         lastReadAt INTEGER NOT NULL DEFAULT 0,
                         lastReadChapterId TEXT,
-                        lastReadChapterTitle TEXT
+                        lastReadChapterTitle TEXT,
+                        watchNewChapters INTEGER NOT NULL DEFAULT 0,
+                        knownChapterCount INTEGER NOT NULL DEFAULT 0,
+                        lastKnownChapterNumber REAL NOT NULL DEFAULT -1.0,
+                        newChaptersCount INTEGER NOT NULL DEFAULT 0
                     )
                     """.trimIndent()
                 )
+                // Backwards-compatible migration for existing databases
+                val existingCols = mutableSetOf<String>()
+                st.executeQuery("PRAGMA table_info(library_manga);").use { rs ->
+                    while (rs.next()) {
+                        existingCols.add(rs.getString("name").lowercase())
+                    }
+                }
+                if ("watchnewchapters" !in existingCols) {
+                    st.execute("ALTER TABLE library_manga ADD COLUMN watchNewChapters INTEGER NOT NULL DEFAULT 0;")
+                }
+                if ("knownchaptercount" !in existingCols) {
+                    st.execute("ALTER TABLE library_manga ADD COLUMN knownChapterCount INTEGER NOT NULL DEFAULT 0;")
+                }
+                if ("lastknownchapternumber" !in existingCols) {
+                    st.execute("ALTER TABLE library_manga ADD COLUMN lastKnownChapterNumber REAL NOT NULL DEFAULT -1.0;")
+                }
+                if ("newchapterscount" !in existingCols) {
+                    st.execute("ALTER TABLE library_manga ADD COLUMN newChaptersCount INTEGER NOT NULL DEFAULT 0;")
+                }
                 st.execute(
                     """
                     CREATE TABLE IF NOT EXISTS chapter_progress (
@@ -298,7 +336,11 @@ class MangaDatabase private constructor(initialDbFile: File) {
         addedAt = getLong("addedAt"),
         lastReadAt = getLong("lastReadAt"),
         lastReadChapterId = getString("lastReadChapterId"),
-        lastReadChapterTitle = getString("lastReadChapterTitle")
+        lastReadChapterTitle = getString("lastReadChapterTitle"),
+        watchNewChapters = getInt("watchNewChapters") != 0,
+        knownChapterCount = getInt("knownChapterCount"),
+        lastKnownChapterNumber = getDouble("lastKnownChapterNumber"),
+        newChaptersCount = getInt("newChaptersCount")
     )
 
     private fun ResultSet.toProgressEntity() = ChapterProgressEntity(
@@ -344,6 +386,20 @@ class MangaDatabase private constructor(initialDbFile: File) {
             }
         }
 
+        override fun observeAllEntries(): Flow<List<LibraryMangaEntity>> = observeWithTrigger(libraryChanges) {
+            synchronized(dbLock) {
+                val list = mutableListOf<LibraryMangaEntity>()
+                connection.prepareStatement(
+                    "SELECT * FROM library_manga ORDER BY lastReadAt DESC, addedAt DESC"
+                ).use { ps ->
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) list.add(rs.toLibraryEntity())
+                    }
+                }
+                list
+            }
+        }
+
         override fun observeManga(uniqueKey: String): Flow<LibraryMangaEntity?> = observeWithTrigger(libraryChanges) {
             getMangaSync(uniqueKey)
         }
@@ -371,6 +427,20 @@ class MangaDatabase private constructor(initialDbFile: File) {
             }
         }
 
+        override suspend fun getAllWatchedForUpdates(): List<LibraryMangaEntity> = withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                val list = mutableListOf<LibraryMangaEntity>()
+                connection.prepareStatement(
+                    "SELECT * FROM library_manga WHERE watchNewChapters = 1 ORDER BY lastReadAt DESC"
+                ).use { ps ->
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) list.add(rs.toLibraryEntity())
+                    }
+                }
+                list
+            }
+        }
+
         override suspend fun getManga(uniqueKey: String): LibraryMangaEntity? = withContext(Dispatchers.IO) {
             getMangaSync(uniqueKey)
         }
@@ -382,8 +452,9 @@ class MangaDatabase private constructor(initialDbFile: File) {
                     INSERT OR REPLACE INTO library_manga (
                         uniqueKey, sourceId, sourceName, mangaId, title, altTitle, coverUrl, localCoverPath,
                         languageCode, contentTypeKey, categoryKey, description, author, status, genresCsv,
-                        extraRef, inLibrary, addedAt, lastReadAt, lastReadChapterId, lastReadChapterTitle
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        extraRef, inLibrary, addedAt, lastReadAt, lastReadChapterId, lastReadChapterTitle,
+                        watchNewChapters, knownChapterCount, lastKnownChapterNumber, newChaptersCount
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent()
                 ).use { ps ->
                     ps.setString(1, entity.uniqueKey)
@@ -407,6 +478,10 @@ class MangaDatabase private constructor(initialDbFile: File) {
                     ps.setLong(19, entity.lastReadAt)
                     ps.setString(20, entity.lastReadChapterId)
                     ps.setString(21, entity.lastReadChapterTitle)
+                    ps.setInt(22, if (entity.watchNewChapters) 1 else 0)
+                    ps.setInt(23, entity.knownChapterCount)
+                    ps.setDouble(24, entity.lastKnownChapterNumber)
+                    ps.setInt(25, entity.newChaptersCount)
                     ps.executeUpdate()
                 }
             }
@@ -475,6 +550,52 @@ class MangaDatabase private constructor(initialDbFile: File) {
             libraryChanges.tryEmit(Unit)
             Unit
         }
+
+        override suspend fun updateChapterWatchState(
+            uniqueKey: String,
+            watchNewChapters: Boolean,
+            knownChapterCount: Int,
+            lastKnownChapterNumber: Double,
+            newChaptersCount: Int,
+            status: String?
+        ) = withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                if (!status.isNullOrBlank()) {
+                    connection.prepareStatement(
+                        """
+                        UPDATE library_manga
+                        SET watchNewChapters = ?, knownChapterCount = ?, lastKnownChapterNumber = ?, newChaptersCount = ?, status = ?
+                        WHERE uniqueKey = ?
+                        """.trimIndent()
+                    ).use { ps ->
+                        ps.setInt(1, if (watchNewChapters) 1 else 0)
+                        ps.setInt(2, knownChapterCount)
+                        ps.setDouble(3, lastKnownChapterNumber)
+                        ps.setInt(4, newChaptersCount)
+                        ps.setString(5, status)
+                        ps.setString(6, uniqueKey)
+                        ps.executeUpdate()
+                    }
+                } else {
+                    connection.prepareStatement(
+                        """
+                        UPDATE library_manga
+                        SET watchNewChapters = ?, knownChapterCount = ?, lastKnownChapterNumber = ?, newChaptersCount = ?
+                        WHERE uniqueKey = ?
+                        """.trimIndent()
+                    ).use { ps ->
+                        ps.setInt(1, if (watchNewChapters) 1 else 0)
+                        ps.setInt(2, knownChapterCount)
+                        ps.setDouble(3, lastKnownChapterNumber)
+                        ps.setInt(4, newChaptersCount)
+                        ps.setString(5, uniqueKey)
+                        ps.executeUpdate()
+                    }
+                }
+            }
+            libraryChanges.tryEmit(Unit)
+            Unit
+        }
     }
 
     private val progressDaoImpl = object : ProgressDao {
@@ -504,6 +625,23 @@ class MangaDatabase private constructor(initialDbFile: File) {
                     list
                 }
             }
+
+        override suspend fun getReadChapterIdsForManga(mangaKey: String): Set<String> = withContext(Dispatchers.IO) {
+            synchronized(dbLock) {
+                val set = HashSet<String>()
+                connection.prepareStatement(
+                    "SELECT chapterId FROM chapter_progress WHERE mangaKey = ? AND isRead = 1"
+                ).use { ps ->
+                    ps.setString(1, mangaKey)
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            rs.getString("chapterId")?.let { set.add(it) }
+                        }
+                    }
+                }
+                set
+            }
+        }
 
         override suspend fun getProgress(chapterKey: String): ChapterProgressEntity? = withContext(Dispatchers.IO) {
             synchronized(dbLock) {

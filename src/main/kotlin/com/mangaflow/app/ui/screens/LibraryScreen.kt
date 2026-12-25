@@ -93,6 +93,7 @@ import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.MangaCoverImage
 import com.mangaflow.app.ui.components.MangaGridCard
+import com.mangaflow.app.ui.components.NewChaptersBadgeCircle
 import com.mangaflow.app.ui.components.SmallBadge
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
@@ -222,12 +223,18 @@ fun LibraryScreen(
                         item.altTitle.contains(searchQuery, ignoreCase = true))
             }
             .let { list ->
-                when (sortMode) {
-                    LibrarySort.RECENT -> list.sortedByDescending { maxOf(it.primary.lastReadAt, it.primary.addedAt) }
-                    LibrarySort.TITLE_ASC -> list.sortedBy { it.primary.title.lowercase() }
-                    LibrarySort.TITLE_DESC -> list.sortedByDescending { it.primary.title.lowercase() }
-                    LibrarySort.ADDED -> list.sortedByDescending { it.primary.addedAt }
+                val baseComparator: Comparator<GroupedLibraryEntry> = when (sortMode) {
+                    LibrarySort.RECENT -> compareByDescending { maxOf(it.primary.lastReadAt, it.primary.addedAt) }
+                    LibrarySort.TITLE_ASC -> compareBy { it.primary.title.lowercase() }
+                    LibrarySort.TITLE_DESC -> compareByDescending { it.primary.title.lowercase() }
+                    LibrarySort.ADDED -> compareByDescending { it.primary.addedAt }
                 }
+                // Always pin titles with newly released chapters at the very top of Library!
+                list.sortedWith(
+                    compareByDescending<GroupedLibraryEntry> { it.newChaptersCount > 0 }
+                        .thenByDescending { it.newChaptersCount }
+                        .then(baseComparator)
+                )
             }
     }
 
@@ -617,6 +624,7 @@ fun LibraryScreen(
                                     showCategoryBadge = selectedCategory == null,
                                     readCount = groupReadCount(group),
                                     downloadedCount = groupDownloadCount(group),
+                                    newChaptersCount = group.newChaptersCount,
                                     onClick = { openGroupedLibraryItem(group) },
                                     onEditCategory = { categoryEditTarget = entity }
                                 )
@@ -673,6 +681,7 @@ fun LibraryScreen(
                                     langBadge = langBadge,
                                     categoryBadge = entity.category.labelRu,
                                     downloadedCount = groupDownloadCount(group),
+                                    newChaptersCount = group.newChaptersCount,
                                     onClick = { openGroupedLibraryItem(group) },
                                     onEditCategoryClick = { categoryEditTarget = entity }
                                 )
@@ -968,6 +977,7 @@ private fun LibraryListRow(
     showCategoryBadge: Boolean,
     readCount: Int,
     downloadedCount: Int,
+    newChaptersCount: Int = 0,
     onClick: () -> Unit,
     onEditCategory: () -> Unit
 ) {
@@ -1013,6 +1023,14 @@ private fun LibraryListRow(
                     )
                 }
             }
+            if (newChaptersCount > 0) {
+                NewChaptersBadgeCircle(
+                    count = newChaptersCount,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                )
+            }
         }
 
         // Middle: Title + badges + Continue/progress line
@@ -1057,6 +1075,13 @@ private fun LibraryListRow(
                         text = "Ранобэ",
                         containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.20f),
                         contentColor = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                if (newChaptersCount > 0) {
+                    SmallBadge(
+                        text = "+$newChaptersCount нов.",
+                        containerColor = Color(0xFFE53935),
+                        contentColor = Color.White
                     )
                 }
             }

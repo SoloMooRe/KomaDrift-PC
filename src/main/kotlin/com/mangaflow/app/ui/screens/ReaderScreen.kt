@@ -242,9 +242,10 @@ fun ReaderScreen(
     var activeListState by remember { mutableStateOf<LazyListState?>(null) }
     var activePagerState by remember { mutableStateOf<PagerState?>(null) }
 
-    // Title metadata for Manga/Manhwa auto-switch + optional per-session manual override
+    // Title metadata for Manga/Manhwa auto-switch + ongoing status tracking
     val cachedDetailsInit = remember(mangaKey) { repository.getCachedDetails(mangaKey) }
     var loadedTitleType by remember(mangaKey) { mutableStateOf(cachedDetailsInit?.titleType.orEmpty()) }
+    var loadedTitleStatus by remember(mangaKey) { mutableStateOf(cachedDetailsInit?.status.orEmpty()) }
     var loadedGenres by remember(mangaKey) {
         mutableStateOf(cachedDetailsInit?.genres.orEmpty())
     }
@@ -317,6 +318,7 @@ fun ReaderScreen(
                 val d = repository.getMangaDetails(mangaKey, lang)
                 rawChapters = d.chapters
                 if (d.titleType.isNotBlank()) loadedTitleType = d.titleType
+                if (d.status.isNotBlank()) loadedTitleStatus = d.status
                 if (d.genres.isNotEmpty()) loadedGenres = d.genres
             }
             val target = rawChapters.firstOrNull { it.id == currentChapterId }
@@ -417,6 +419,24 @@ fun ReaderScreen(
         is ChapterContent.Pages -> c.pages.size
         is ChapterContent.NovelText -> c.paragraphs.size
         null -> 0
+    }
+
+    // Mark ongoing title for startup new-chapter checks when user finishes reading the latest chapter
+    val effectiveStatus = loadedTitleStatus.ifBlank { libraryEntity?.status.orEmpty() }
+    LaunchedEffect(currentChapter?.uniqueKey, currentPageIndex, totalCount, nextChapter?.uniqueKey, effectiveStatus) {
+        val cur = currentChapter ?: return@LaunchedEffect
+        if (nextChapter != null || totalCount <= 0 || rawChapters.isEmpty()) return@LaunchedEffect
+        val reachedEnd = currentPageIndex >= (totalCount - 2).coerceAtLeast(0) ||
+            totalCount <= 2 ||
+            (currentPageIndex.toFloat() / totalCount.toFloat() >= 0.85f)
+        if (reachedEnd) {
+            repository.markLastChapterFinishedIfApplicable(
+                mangaKey = mangaKey,
+                finishedChapter = cur,
+                allChapters = rawChapters,
+                titleStatus = effectiveStatus
+            )
+        }
     }
 
     val readerBgColor = when {

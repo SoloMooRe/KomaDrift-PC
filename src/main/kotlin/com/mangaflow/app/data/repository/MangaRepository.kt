@@ -27,10 +27,14 @@ import com.mangaflow.app.data.network.BrowserAuthCapture
 import com.mangaflow.app.data.network.DesktopBrowserAuth
 import com.mangaflow.app.data.network.WebViewCookieJar
 import com.mangaflow.app.data.source.SourceRegistry
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 data class CatalogResult(
@@ -72,6 +76,30 @@ class MangaRepository(
         const val CATALOG_CACHE_TTL_MS = 10L * 60L * 1000L
         private val LIB_NETWORK_IDS = listOf("mangalib", "ranobelib", "hentailib", "slashlib")
         private val GROUPLE_NETWORK_IDS = listOf("readmanga", "seimanga", "selfmanga", "mintmanga", "librebook", "selflib")
+
+        private val FINISHED_STATUS_KEYWORDS = listOf(
+            "заверш", "законч", "оконч", "выпущен",
+            "completed", "finished", "ended",
+            "cancelled", "canceled", "discontinued",
+            "отменен", "отменён", "прекращ",
+            "сингл", "ваншот", "oneshot", "one-shot"
+        )
+        private val ONGOING_STATUS_KEYWORDS = listOf(
+            "онгоинг", "выходит", "продолж", "ongoing",
+            "releasing", "publishing", "in progress",
+            "hiatus", "перерыв", "приостанов", "заморож", "анонс"
+        )
+
+        /**
+         * Returns true if the work is still ongoing/releasing (or status is unknown/blank).
+         * Returns false when the status clearly indicates completion, cancellation, or one-shot.
+         */
+        fun isTitleOngoing(status: String): Boolean {
+            val s = status.trim().lowercase()
+            if (s.isBlank()) return true
+            if (FINISHED_STATUS_KEYWORDS.any { it in s }) return false
+            return ONGOING_STATUS_KEYWORDS.any { it in s }
+        }
     }
 
     val browserAuth = DesktopBrowserAuth(okHttpClient)
@@ -167,6 +195,8 @@ class MangaRepository(
     fun getCachedChapters(mangaKey: String): List<ChapterItem> = chaptersMemoryCache[mangaKey].orEmpty()
 
     fun observeLibrary(): Flow<List<LibraryMangaEntity>> = libraryDao.observeLibrary()
+
+    fun observeAllMangaEntries(): Flow<List<LibraryMangaEntity>> = libraryDao.observeAllEntries()
 
     fun observeLibraryManga(uniqueKey: String): Flow<LibraryMangaEntity?> = libraryDao.observeManga(uniqueKey)
 
@@ -402,6 +432,19 @@ class MangaRepository(
                 chaptersMemoryCache[uniqueKey] = details.chapters
 
                 if (dbEntity != null) {
+                    val effectiveStatus = details.status.ifBlank { dbEntity.status }
+                    var nextWatch = dbEntity.watchNewChapters
+                    var nextNewCount = dbEntity.newChaptersCount
+                    if (dbEntity.watchNewChapters && details.chapters.isNotEmpty()) {
+                        val readIds = progressDao.getReadChapterIdsForManga(uniqueKey)
+                        nextNewCount = countUnreadNewChapters(
+                            chapters = details.chapters,
+                            knownCount = dbEntity.knownChapterCount,
+                            lastKnownOrder = dbEntity.lastKnownChapterNumber,
+                            readChapterIds = readIds
+                        )
+                        nextWatch = isTitleOngoing(effectiveStatus) || nextNewCount > 0
+                    }
                     libraryDao.upsert(
                         dbEntity.copy(
                             title = details.manga.title,
@@ -409,8 +452,10 @@ class MangaRepository(
                             contentTypeKey = details.manga.contentType.key,
                             description = details.description,
                             author = details.author,
-                            status = details.status,
-                            genresCsv = details.genres.joinToString(",")
+                            status = effectiveStatus,
+                            genresCsv = details.genres.joinToString(","),
+                            watchNewChapters = nextWatch,
+                            newChaptersCount = nextNewCount
                         )
                     )
                 }
@@ -748,6 +793,18 @@ class MangaRepository(
                 updatedAt = now
             )
         )
+        if (isRead) {
+            recomputeNewChaptersAfterRead(mangaKey)
+            val cachedChapters = chaptersMemoryCache[mangaKey]
+            if (!cachedChapters.isNullOrEmpty()) {
+                markLastChapterFinishedIfApplicable(
+                    mangaKey = mangaKey,
+                    finishedChapter = chapter,
+                    allChapters = cachedChapters,
+                    titleStatus = detailsMemoryCache[mangaKey]?.status.orEmpty()
+                )
+            }
+        }
     }
 
     /**
@@ -874,6 +931,265 @@ class MangaRepository(
             )
         } else {
             markChapterOpened(mangaKey, chapter)
+        }
+        if (reachedThreshold) {
+            recomputeNewChaptersAfterRead(mangaKey)
+        }
+    }
+
+    private fun chapterCanonicalKey(ch: ChapterItem): String {
+        val num = ch.number.trim().replace(',', '.')
+        if (num.isNotBlank()) {
+            val vol = ch.volume.trim().replace(',', '.')
+            val numVal = num.toDoubleOrNull()
+            val normNum = numVal?.toString() ?: num.lowercase()
+            return if (vol.isNotBlank() && vol != "0") "$vol|$normNum" else normNum
+        }
+        return ch.id
+    }
+
+    private fun computeChapterOrderMap(chapters: List<ChapterItem>): Map<String, Double> {
+        if (chapters.isEmpty()) return emptyMap()
+        val numsByVol = HashMap<Double, MutableSet<Double>>()
+        var anyPositiveVol = false
+        for (ch in chapters) {
+            val num = ch.number.trim().replace(',', '.').toDoubleOrNull() ?: continue
+            val vol = ch.volume.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+            if (vol > 0.0) anyPositiveVol = true
+            numsByVol.getOrPut(vol) { HashSet() }.add(num)
+        }
+        val numbersResetAcrossVolumes = anyPositiveVol && numsByVol.size > 1 && run {
+            val seen = HashSet<Double>()
+            var overlaps = 0
+            for ((_, set) in numsByVol) {
+                for (n in set) {
+                    if (!seen.add(n)) overlaps++
+                }
+            }
+            overlaps >= 2
+        }
+
+        val orderByCanonical = HashMap<String, Double>()
+        for (ch in chapters) {
+            val num = ch.number.trim().replace(',', '.').toDoubleOrNull() ?: continue
+            val vol = ch.volume.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+            val order = if (numbersResetAcrossVolumes) vol * 100_000.0 + num else num
+            val key = chapterCanonicalKey(ch)
+            val prev = orderByCanonical[key]
+            if (prev == null || order > prev) {
+                orderByCanonical[key] = order
+            }
+        }
+        return orderByCanonical
+    }
+
+    private fun computeChapterStats(chapters: List<ChapterItem>): Pair<Int, Double> {
+        if (chapters.isEmpty()) return 0 to -1.0
+        val distinctKeys = chapters.map { chapterCanonicalKey(it) }.toSet()
+        val orderMap = computeChapterOrderMap(chapters)
+        val maxOrder = orderMap.values.maxOrNull() ?: -1.0
+        return distinctKeys.size to maxOrder
+    }
+
+    private fun countUnreadNewChapters(
+        chapters: List<ChapterItem>,
+        knownCount: Int,
+        lastKnownOrder: Double,
+        readChapterIds: Set<String>
+    ): Int {
+        if (chapters.isEmpty()) return 0
+        val grouped = chapters.groupBy { chapterCanonicalKey(it) }
+        val orderMap = computeChapterOrderMap(chapters)
+
+        return if (lastKnownOrder >= 0.0 && orderMap.isNotEmpty()) {
+            grouped.entries.count { (canonicalKey, group) ->
+                val order = orderMap[canonicalKey] ?: return@count false
+                val alreadyRead = group.any { it.id in readChapterIds }
+                order > lastKnownOrder + 1e-6 && !alreadyRead
+            }
+        } else {
+            val totalDistinct = grouped.size
+            val diff = (totalDistinct - knownCount).coerceAtLeast(0)
+            if (diff == 0) 0
+            else {
+                val unreadDistinct = grouped.values.count { group -> group.none { it.id in readChapterIds } }
+                minOf(diff, unreadDistinct)
+            }
+        }
+    }
+
+    /**
+     * Called when the user finishes reading the last available chapter of a title.
+     * If the title is still ongoing, sets the internal [watchNewChapters] flag so the app
+     * checks for newly released chapters on startup.
+     */
+    suspend fun markLastChapterFinishedIfApplicable(
+        mangaKey: String,
+        finishedChapter: ChapterItem,
+        allChapters: List<ChapterItem>,
+        titleStatus: String
+    ) {
+        if (allChapters.isEmpty()) return
+        val (distinctCount, maxOrder) = computeChapterStats(allChapters)
+        val orderMap = computeChapterOrderMap(allChapters)
+        val finishedOrder = orderMap[chapterCanonicalKey(finishedChapter)]
+
+        val isLatestChapter = if (maxOrder >= 0.0 && finishedOrder != null) {
+            finishedOrder >= maxOrder - 1e-6
+        } else {
+            allChapters.lastOrNull()?.id == finishedChapter.id || allChapters.firstOrNull()?.id == finishedChapter.id
+        }
+        if (!isLatestChapter) return
+
+        val existing = libraryDao.getManga(mangaKey)
+        val cachedDetails = detailsMemoryCache[mangaKey]
+        val cachedManga = cachedDetails?.manga ?: mangaMemoryCache[mangaKey]
+        val effectiveStatus = titleStatus
+            .ifBlank { cachedDetails?.status.orEmpty() }
+            .ifBlank { existing?.status.orEmpty() }
+            .ifBlank { cachedManga?.status.orEmpty() }
+        val ongoing = isTitleOngoing(effectiveStatus)
+
+        if (existing != null) {
+            libraryDao.updateChapterWatchState(
+                uniqueKey = mangaKey,
+                watchNewChapters = ongoing,
+                knownChapterCount = distinctCount,
+                lastKnownChapterNumber = maxOrder,
+                newChaptersCount = 0,
+                status = effectiveStatus.takeIf { it.isNotBlank() }
+            )
+        } else if (ongoing && cachedManga != null) {
+            val now = System.currentTimeMillis()
+            libraryDao.upsert(
+                LibraryMangaEntity(
+                    uniqueKey = cachedManga.uniqueKey,
+                    sourceId = cachedManga.sourceId,
+                    sourceName = cachedManga.sourceName,
+                    mangaId = cachedManga.id,
+                    title = cachedManga.title,
+                    altTitle = cachedManga.altTitle,
+                    coverUrl = cachedManga.coverUrl,
+                    languageCode = cachedManga.language.code,
+                    contentTypeKey = cachedManga.contentType.key,
+                    categoryKey = LibraryCategory.READING.key,
+                    description = cachedDetails?.description.orEmpty(),
+                    author = cachedDetails?.author.orEmpty(),
+                    status = effectiveStatus,
+                    genresCsv = cachedDetails?.genres?.joinToString(",").orEmpty(),
+                    extraRef = cachedManga.extraRef,
+                    inLibrary = false,
+                    addedAt = now,
+                    lastReadAt = now,
+                    lastReadChapterId = finishedChapter.id,
+                    lastReadChapterTitle = finishedChapter.displayTitle,
+                    watchNewChapters = true,
+                    knownChapterCount = distinctCount,
+                    lastKnownChapterNumber = maxOrder,
+                    newChaptersCount = 0
+                )
+            )
+        }
+
+        val anchorManga = cachedManga ?: existing?.toMangaItem()
+        if (anchorManga != null) {
+            val allInLib = libraryDao.getAllInLibrary()
+            allInLib.forEach { entry ->
+                if (entry.uniqueKey != mangaKey && entry.newChaptersCount > 0 &&
+                    TitleGrouping.titlesMatch(entry.toMangaItem(), anchorManga)
+                ) {
+                    libraryDao.updateChapterWatchState(
+                        uniqueKey = entry.uniqueKey,
+                        watchNewChapters = entry.watchNewChapters,
+                        knownChapterCount = maxOf(entry.knownChapterCount, distinctCount),
+                        lastKnownChapterNumber = maxOf(entry.lastKnownChapterNumber, maxOrder),
+                        newChaptersCount = 0
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun recomputeNewChaptersAfterRead(mangaKey: String) {
+        val existing = libraryDao.getManga(mangaKey) ?: return
+        if (existing.newChaptersCount <= 0) return
+        val chapters = chaptersMemoryCache[mangaKey] ?: return
+        if (chapters.isEmpty()) return
+        val readIds = progressDao.getReadChapterIdsForManga(mangaKey)
+        val remaining = countUnreadNewChapters(
+            chapters = chapters,
+            knownCount = existing.knownChapterCount,
+            lastKnownOrder = existing.lastKnownChapterNumber,
+            readChapterIds = readIds
+        )
+        if (remaining != existing.newChaptersCount) {
+            val (distinctCount, maxOrder) = computeChapterStats(chapters)
+            val newKnownCount = if (remaining == 0) distinctCount else existing.knownChapterCount
+            val newKnownOrder = if (remaining == 0) maxOrder else existing.lastKnownChapterNumber
+            libraryDao.updateChapterWatchState(
+                uniqueKey = mangaKey,
+                watchNewChapters = existing.watchNewChapters,
+                knownChapterCount = newKnownCount,
+                lastKnownChapterNumber = newKnownOrder,
+                newChaptersCount = remaining
+            )
+        }
+    }
+
+    /**
+     * Startup check: iterates over all ongoing titles whose last chapter the user finished
+     * ([LibraryMangaEntity.watchNewChapters] == true), checks their source for newly released chapters,
+     * and updates [LibraryMangaEntity.newChaptersCount] so badges appear in Catalog & Library.
+     */
+    suspend fun checkWatchedTitlesForNewChapters() = withContext(Dispatchers.IO) {
+        if (preferences.offlineOnlyMode.value) return@withContext
+        val watched = libraryDao.getAllWatchedForUpdates()
+        if (watched.isEmpty()) return@withContext
+
+        val semaphore = Semaphore(3)
+        coroutineScope {
+            watched.map { entity ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        try {
+                            val source = sourceRegistry.getById(entity.sourceId) ?: return@withPermit
+                            val lang = if (entity.contentType == ContentType.RANOBE) {
+                                preferences.ranobeLanguage.value
+                            } else {
+                                preferences.selectedLanguage.value
+                            }
+                            val details = source.getMangaDetails(entity.toMangaItem(), lang)
+                            if (details.chapters.isEmpty()) return@withPermit
+
+                            val readIds = progressDao.getReadChapterIdsForManga(entity.uniqueKey)
+                            val newCount = countUnreadNewChapters(
+                                chapters = details.chapters,
+                                knownCount = entity.knownChapterCount,
+                                lastKnownOrder = entity.lastKnownChapterNumber,
+                                readChapterIds = readIds
+                            )
+                            val updatedStatus = details.status.ifBlank { entity.status }
+                            val stillOngoing = isTitleOngoing(updatedStatus)
+                            val nextWatch = stillOngoing || newCount > 0
+
+                            if (newCount != entity.newChaptersCount ||
+                                nextWatch != entity.watchNewChapters ||
+                                (updatedStatus.isNotBlank() && updatedStatus != entity.status)
+                            ) {
+                                libraryDao.updateChapterWatchState(
+                                    uniqueKey = entity.uniqueKey,
+                                    watchNewChapters = nextWatch,
+                                    knownChapterCount = entity.knownChapterCount,
+                                    lastKnownChapterNumber = entity.lastKnownChapterNumber,
+                                    newChaptersCount = newCount,
+                                    status = updatedStatus.takeIf { it.isNotBlank() }
+                                )
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }.awaitAll()
         }
     }
 
