@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -82,6 +84,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,6 +94,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -111,8 +115,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -122,6 +128,7 @@ import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -133,11 +140,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import coil3.BitmapImage
 import coil3.PlatformContext
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import coil3.request.maxBitmapSize
+import coil3.size.Size as CoilSize
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ImageServerOption
@@ -149,8 +160,16 @@ import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.SmallBadge
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
+import org.jetbrains.skia.CubicResampler
+import org.jetbrains.skia.FilterMipmap
+import org.jetbrains.skia.FilterMode
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.MipmapMode
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.SamplingMode
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
@@ -212,6 +231,8 @@ fun ReaderScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var pagedOffset by remember { mutableStateOf(Offset.Zero) }
+    var pagedPanBounds by remember { mutableStateOf(Offset.Zero) }
+    var alignNewPageToTop by remember { mutableStateOf(false) }
     var lastWheelFlipMs by remember { mutableLongStateOf(0L) }
     var viewportHeightPx by remember { mutableIntStateOf(800) }
 
@@ -279,6 +300,8 @@ fun ReaderScreen(
         isLoading = true
         errorMsg = null
         pagedOffset = Offset.Zero
+        pagedPanBounds = Offset.Zero
+        alignNewPageToTop = readerImageZoom > 1.02f
 
         try {
             if (rawChapters.isEmpty()) {
@@ -434,10 +457,21 @@ fun ReaderScreen(
         }
     }
 
+    fun clampPagedOffset(raw: Offset, bounds: Offset = pagedPanBounds): Offset = Offset(
+        x = raw.x.coerceIn(-bounds.x, bounds.x),
+        y = raw.y.coerceIn(-bounds.y, bounds.y)
+    )
+
     fun setZoom(next: Float) {
+        val prev = readerImageZoom
         val clamped = next.coerceIn(0.50f, 3.00f)
         repository.preferences.setReaderImageZoom(clamped)
-        if (clamped <= 1.01f) pagedOffset = Offset.Zero
+        if (clamped <= 1.01f) {
+            pagedOffset = Offset.Zero
+        } else if (prev > 0.1f) {
+            val ratio = clamped / prev
+            pagedOffset = Offset(pagedOffset.x * ratio, pagedOffset.y * ratio)
+        }
     }
 
     fun scrollVerticalByFraction(fraction: Float) {
@@ -452,6 +486,7 @@ fun ReaderScreen(
         val next = ps.currentPage + delta
         if (next in pagesList.indices) {
             pagedOffset = Offset.Zero
+            alignNewPageToTop = readerImageZoom > 1.02f
             scope.launch { ps.scrollToPage(next) }
         } else if (next >= pagesList.size && nextChapter != null) {
             switchToChapter(nextChapter, markCurrentFinished = true)
@@ -534,11 +569,17 @@ fun ReaderScreen(
                         if (isVerticalMode) {
                             scrollVerticalByFraction(0.35f)
                             true
+                        } else if (pagedPanBounds.y > 1f) {
+                            pagedOffset = clampPagedOffset(pagedOffset + Offset(0f, -viewportHeightPx * 0.28f))
+                            true
                         } else false
                     }
                     Key.DirectionUp, Key.W -> {
                         if (isVerticalMode) {
                             scrollVerticalByFraction(-0.35f)
+                            true
+                        } else if (pagedPanBounds.y > 1f) {
+                            pagedOffset = clampPagedOffset(pagedOffset + Offset(0f, viewportHeightPx * 0.28f))
                             true
                         } else false
                     }
@@ -614,7 +655,9 @@ fun ReaderScreen(
             // Intercept Ctrl + Mouse Wheel in PointerEventPass.Initial and consume BEFORE
             // LazyColumn / HorizontalPager ever receives the scroll delta!
             .onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { pointerEvent ->
-                val deltaY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                val scrollDelta = pointerEvent.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
+                val deltaX = scrollDelta.x
+                val deltaY = scrollDelta.y
                 if (autoScrollActive && !pointerEvent.keyboardModifiers.isCtrlPressed) {
                     autoScrollActive = false
                 }
@@ -628,12 +671,25 @@ fun ReaderScreen(
                             setZoom(readerImageZoom + step)
                         }
                     }
-                } else if (!isVerticalMode && readerImageZoom <= 1.05f && deltaY != 0f) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastWheelFlipMs >= 160L) {
-                        lastWheelFlipMs = now
+                } else if (!isVerticalMode) {
+                    val hasPanRoom = pagedPanBounds.y > 1f || pagedPanBounds.x > 1f
+                    if (hasPanRoom && (deltaY != 0f || deltaX != 0f)) {
                         pointerEvent.changes.forEach { it.consume() }
-                        if (deltaY > 0f) navigatePagedDelta(1) else navigatePagedDelta(-1)
+                        val panStep = 95f
+                        val dx = when {
+                            deltaX != 0f -> -deltaX * panStep
+                            pointerEvent.keyboardModifiers.isShiftPressed -> -deltaY * panStep
+                            else -> 0f
+                        }
+                        val dy = if (!pointerEvent.keyboardModifiers.isShiftPressed) -deltaY * panStep else 0f
+                        pagedOffset = clampPagedOffset(pagedOffset + Offset(dx, dy))
+                    } else if (!hasPanRoom && deltaY != 0f) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastWheelFlipMs >= 160L) {
+                            lastWheelFlipMs = now
+                            pointerEvent.changes.forEach { it.consume() }
+                            if (deltaY > 0f) navigatePagedDelta(1) else navigatePagedDelta(-1)
+                        }
                     }
                 }
             }
@@ -777,10 +833,28 @@ fun ReaderScreen(
                             val needsHScroll = scaledWidth > viewportWidth
                             var containerWidthPx by remember { mutableIntStateOf(1) }
 
+                            LaunchedEffect(needsHScroll) {
+                                if (needsHScroll && hScroll.maxValue > 0 && hScroll.value == 0) {
+                                    hScroll.scrollTo(hScroll.maxValue / 2)
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .onSizeChanged { containerWidthPx = it.width.coerceAtLeast(1) }
+                                    .onPointerEvent(PointerEventType.Scroll, pass = PointerEventPass.Initial) { ev ->
+                                        if (needsHScroll && ev.keyboardModifiers.isShiftPressed && !ev.keyboardModifiers.isCtrlPressed) {
+                                            val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                            if (dy != 0f) {
+                                                ev.changes.forEach { it.consume() }
+                                                scope.launch {
+                                                    val target = (hScroll.value + (dy * 95f).roundToInt()).coerceIn(0, hScroll.maxValue)
+                                                    hScroll.scrollTo(target)
+                                                }
+                                            }
+                                        }
+                                    }
                                     .pointerInput(Unit) {
                                         detectTapGestures(
                                             onTap = { pos ->
@@ -812,8 +886,7 @@ fun ReaderScreen(
                                         itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
                                             ReaderPageImage(
                                                 page = page,
-                                                fillHeight = false,
-                                                filterQuality = if (readerDisableSmoothing) FilterQuality.None else FilterQuality.High,
+                                                disableSmoothing = readerDisableSmoothing,
                                                 modifier = Modifier.width(scaledWidth)
                                             )
                                         }
@@ -849,6 +922,7 @@ fun ReaderScreen(
                                 snapshotFlow { pagerState.currentPage }.collect { idx ->
                                     currentPageIndex = idx
                                     pagedOffset = Offset.Zero
+                                    alignNewPageToTop = readerImageZoom > 1.02f
                                     repository.saveReadingProgress(mangaKey, loadedChapter, idx, pages.size)
                                 }
                             }
@@ -860,14 +934,30 @@ fun ReaderScreen(
                             userScrollEnabled = false,
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
+                            val isActivePage = pageIdx == pagerState.currentPage
                             DesktopZoomablePage(
                                 page = pages[pageIdx],
+                                isActivePage = isActivePage,
                                 zoom = readerImageZoom,
-                                offset = pagedOffset,
-                                filterQuality = if (readerDisableSmoothing) FilterQuality.None else FilterQuality.High,
-                                onZoomChange = { nextScale, nextOff ->
-                                    setZoom(nextScale)
-                                    pagedOffset = nextOff
+                                offset = if (isActivePage) pagedOffset else Offset.Zero,
+                                disableSmoothing = readerDisableSmoothing,
+                                onPanBoundsChanged = { bounds ->
+                                    if (isActivePage) {
+                                        pagedPanBounds = bounds
+                                        if (alignNewPageToTop && bounds.y > 1f) {
+                                            alignNewPageToTop = false
+                                            pagedOffset = Offset(0f, bounds.y)
+                                        } else {
+                                            val clamped = clampPagedOffset(pagedOffset, bounds)
+                                            if (clamped != pagedOffset) pagedOffset = clamped
+                                        }
+                                    }
+                                },
+                                onOffsetChange = { nextOff ->
+                                    if (isActivePage) {
+                                        alignNewPageToTop = false
+                                        pagedOffset = nextOff
+                                    }
                                 },
                                 onLeftZoneClick = { navigatePagedDelta(-1) },
                                 onCenterClick = { showReaderUi = !showReaderUi },
@@ -1484,7 +1574,7 @@ fun ReaderScreen(
                     // Image server selector
                     if (!isNovel && availableServers.size > 1 && currentSourceId.isNotBlank()) {
                         val activeServerId = selectedServerId?.takeIf { id -> availableServers.any { it.id == id } }
-                            ?: availableServers.firstOrNull { it.id == "compress" || it.id == "data-saver" || it.id == "primary" }?.id
+                            ?: availableServers.firstOrNull { it.id == "compress" || it.id == "data" || it.id == "primary" }?.id
                             ?: availableServers.first().id
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Сервер изображений", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
@@ -1873,24 +1963,99 @@ private fun ChapterEndFooter(
     }
 }
 
+private fun chooseReaderSamplingMode(effectiveScale: Float, disableSmoothing: Boolean): SamplingMode = when {
+    disableSmoothing -> FilterMipmap(FilterMode.NEAREST, MipmapMode.NONE)
+    effectiveScale < 0.99f -> FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR)
+    effectiveScale <= 1.01f -> FilterMipmap(FilterMode.LINEAR, MipmapMode.NONE)
+    else -> CubicResampler(0f, 0.5f)
+}
+
+@Composable
+private fun rememberReaderPageRequest(page: PageItem): ImageRequest = remember(page) {
+    val builder = ImageRequest.Builder(PlatformContext.INSTANCE)
+        .data(if (!page.localPath.isNullOrBlank()) File(page.localPath) else page.imageUrl)
+        .size(CoilSize.ORIGINAL)
+        .maxBitmapSize(CoilSize(4096, 16384))
+    if (!page.referer.isNullOrBlank() && page.localPath.isNullOrBlank()) {
+        builder.httpHeaders(
+            NetworkHeaders.Builder()
+                .set("Referer", page.referer)
+                .build()
+        )
+    }
+    builder.build()
+}
+
+@Composable
+private fun rememberManagedSkiaImage(coilImage: BitmapImage): SkiaImage {
+    val skiaImage = remember(coilImage) { SkiaImage.makeFromBitmap(coilImage.bitmap) }
+    DisposableEffect(skiaImage) {
+        onDispose {
+            try {
+                skiaImage.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+    return skiaImage
+}
+
 @Composable
 private fun DesktopZoomablePage(
     page: PageItem,
+    isActivePage: Boolean,
     zoom: Float,
     offset: Offset,
-    filterQuality: FilterQuality,
-    onZoomChange: (Float, Offset) -> Unit,
+    disableSmoothing: Boolean,
+    onPanBoundsChanged: (Offset) -> Unit,
+    onOffsetChange: (Offset) -> Unit,
     onLeftZoneClick: () -> Unit,
     onCenterClick: () -> Unit,
     onRightZoneClick: () -> Unit
 ) {
+    val request = rememberReaderPageRequest(page)
+    val painter = rememberAsyncImagePainter(
+        model = request,
+        filterQuality = if (disableSmoothing) FilterQuality.None else FilterQuality.Medium
+    )
+    val state by painter.state.collectAsState()
+
     var boxWidth by remember { mutableIntStateOf(1) }
+    var boxHeight by remember { mutableIntStateOf(1) }
+
+    val loadedBitmapImage = (state as? AsyncImagePainter.State.Success)?.result?.image as? BitmapImage
+    val srcW = loadedBitmapImage?.width?.coerceAtLeast(1) ?: 0
+    val srcH = loadedBitmapImage?.height?.coerceAtLeast(1) ?: 0
+
+    val fitScale = if (srcW > 0 && srcH > 0) {
+        min(boxWidth.toFloat() / srcW.toFloat(), boxHeight.toFloat() / srcH.toFloat())
+    } else {
+        1f
+    }
+    val dispW = if (srcW > 0) srcW * fitScale * zoom else boxWidth * zoom
+    val dispH = if (srcH > 0) srcH * fitScale * zoom else boxHeight * zoom
+    val maxPanX = ((dispW - boxWidth) / 2f).coerceAtLeast(0f)
+    val maxPanY = ((dispH - boxHeight) / 2f).coerceAtLeast(0f)
+
+    LaunchedEffect(isActivePage, maxPanX, maxPanY, srcW, srcH) {
+        if (isActivePage && srcW > 0 && srcH > 0) {
+            onPanBoundsChanged(Offset(maxPanX, maxPanY))
+        }
+    }
+
+    val currentOffset by rememberUpdatedState(offset)
+    val currentMaxPanX by rememberUpdatedState(maxPanX)
+    val currentMaxPanY by rememberUpdatedState(maxPanY)
+    val canPan = maxPanX > 1f || maxPanY > 1f
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { boxWidth = it.width.coerceAtLeast(1) }
-            .pointerInput(zoom, boxWidth) {
+            .onSizeChanged {
+                boxWidth = it.width.coerceAtLeast(1)
+                boxHeight = it.height.coerceAtLeast(1)
+            }
+            .pointerInput(boxWidth) {
                 // Single-click zones (no double-tap delay so clicking left/right turns pages instantly!)
                 detectTapGestures(
                     onTap = { pos ->
@@ -1903,71 +2068,117 @@ private fun DesktopZoomablePage(
                     }
                 )
             }
-            .pointerInput(zoom) {
-                if (zoom > 1.05f) {
+            .pointerInput(canPan) {
+                if (canPan) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
-                        onZoomChange(zoom, offset + dragAmount)
+                        val nextX = (currentOffset.x + dragAmount.x).coerceIn(-currentMaxPanX, currentMaxPanX)
+                        val nextY = (currentOffset.y + dragAmount.y).coerceIn(-currentMaxPanY, currentMaxPanY)
+                        onOffsetChange(Offset(nextX, nextY))
                     }
                 }
-            }
-            .graphicsLayer {
-                scaleX = zoom
-                scaleY = zoom
-                translationX = offset.x
-                translationY = offset.y
             },
         contentAlignment = Alignment.Center
     ) {
-        ReaderPageImage(
-            page = page,
-            fillHeight = true,
-            filterQuality = filterQuality,
-            modifier = Modifier.fillMaxSize()
-        )
+        when (val s = state) {
+            is AsyncImagePainter.State.Loading, is AsyncImagePainter.State.Empty -> {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+            is AsyncImagePainter.State.Error -> {
+                Box(
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .background(Color(0xFF1A1D26), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Не удалось загрузить стр. ${page.index + 1}",
+                        color = Color.LightGray,
+                        fontSize = 13.5.sp
+                    )
+                }
+            }
+            is AsyncImagePainter.State.Success -> {
+                val bmpImg = s.result.image as? BitmapImage
+                if (bmpImg != null) {
+                    val skiaImage = rememberManagedSkiaImage(bmpImg)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val imgW = skiaImage.width.toFloat().coerceAtLeast(1f)
+                        val imgH = skiaImage.height.toFloat().coerceAtLeast(1f)
+                        val scaleFit = min(size.width / imgW, size.height / imgH)
+                        val targetW = imgW * scaleFit * zoom
+                        val targetH = imgH * scaleFit * zoom
+                        val limX = ((targetW - size.width) / 2f).coerceAtLeast(0f)
+                        val limY = ((targetH - size.height) / 2f).coerceAtLeast(0f)
+                        val cx = size.width / 2f + offset.x.coerceIn(-limX, limX)
+                        val cy = size.height / 2f + offset.y.coerceIn(-limY, limY)
+
+                        val left = (cx - targetW / 2f).roundToInt().toFloat()
+                        val top = (cy - targetH / 2f).roundToInt().toFloat()
+                        val right = (cx + targetW / 2f).roundToInt().toFloat()
+                        val bottom = (cy + targetH / 2f).roundToInt().toFloat()
+
+                        val effectiveScale = (right - left) / imgW
+                        val sampling = chooseReaderSamplingMode(effectiveScale, disableSmoothing)
+                        clipRect {
+                            drawIntoCanvas { canvas ->
+                                canvas.nativeCanvas.drawImageRect(
+                                    image = skiaImage,
+                                    src = SkiaRect.makeWH(imgW, imgH),
+                                    dst = SkiaRect.makeLTRB(left, top, right, bottom),
+                                    samplingMode = sampling,
+                                    paint = null,
+                                    strict = true
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Image(
+                        painter = painter,
+                        contentDescription = "Страница ${page.index + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = offset.x
+                                translationY = offset.y
+                            }
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun ReaderPageImage(
     page: PageItem,
-    fillHeight: Boolean,
-    filterQuality: FilterQuality = FilterQuality.High,
+    disableSmoothing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val request = remember(page) {
-        val builder = ImageRequest.Builder(PlatformContext.INSTANCE)
-            .data(if (!page.localPath.isNullOrBlank()) File(page.localPath) else page.imageUrl)
-        if (!page.referer.isNullOrBlank() && page.localPath.isNullOrBlank()) {
-            builder.httpHeaders(
-                NetworkHeaders.Builder()
-                    .set("Referer", page.referer)
-                    .build()
-            )
-        }
-        builder.build()
-    }
-
-    SubcomposeAsyncImage(
+    val request = rememberReaderPageRequest(page)
+    val painter = rememberAsyncImagePainter(
         model = request,
-        contentDescription = "Страница ${page.index + 1}",
-        contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
-        filterQuality = filterQuality,
-        modifier = modifier,
-        loading = {
+        filterQuality = if (disableSmoothing) FilterQuality.None else FilterQuality.Medium
+    )
+    val state by painter.state.collectAsState()
+
+    when (val s = state) {
+        is AsyncImagePainter.State.Loading, is AsyncImagePainter.State.Empty -> {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp),
+                modifier = modifier.height(340.dp),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(28.dp))
             }
-        },
-        error = {
+        }
+        is AsyncImagePainter.State.Error -> {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
+                modifier = modifier
                     .height(220.dp)
                     .padding(16.dp)
                     .background(Color(0xFF1A1D26), RoundedCornerShape(10.dp)),
@@ -1980,5 +2191,37 @@ private fun ReaderPageImage(
                 )
             }
         }
-    )
+        is AsyncImagePainter.State.Success -> {
+            val bmpImg = s.result.image as? BitmapImage
+            if (bmpImg != null) {
+                val skiaImage = rememberManagedSkiaImage(bmpImg)
+                val ratio = (skiaImage.width.toFloat() / skiaImage.height.toFloat().coerceAtLeast(1f)).coerceIn(0.05f, 10f)
+                Canvas(modifier = modifier.aspectRatio(ratio)) {
+                    val imgW = skiaImage.width.toFloat().coerceAtLeast(1f)
+                    val imgH = skiaImage.height.toFloat().coerceAtLeast(1f)
+                    val dstW = size.width.roundToInt().toFloat().coerceAtLeast(1f)
+                    val dstH = size.height.roundToInt().toFloat().coerceAtLeast(1f)
+                    val effectiveScale = dstW / imgW
+                    val sampling = chooseReaderSamplingMode(effectiveScale, disableSmoothing)
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawImageRect(
+                            image = skiaImage,
+                            src = SkiaRect.makeWH(imgW, imgH),
+                            dst = SkiaRect.makeWH(dstW, dstH),
+                            samplingMode = sampling,
+                            paint = null,
+                            strict = true
+                        )
+                    }
+                }
+            } else {
+                Image(
+                    painter = painter,
+                    contentDescription = "Страница ${page.index + 1}",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = modifier
+                )
+            }
+        }
+    }
 }

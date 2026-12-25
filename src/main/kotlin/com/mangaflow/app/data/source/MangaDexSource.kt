@@ -279,8 +279,8 @@ class MangaDexSource(
     }
 
     override suspend fun getAvailableImageServers(): List<ImageServerOption> = listOf(
-        ImageServerOption(id = "data-saver", label = "Сжатие (быстрее)"),
-        ImageServerOption(id = "data", label = "Оригинал (HD)")
+        ImageServerOption(id = "data", label = "Оригинал (HD)"),
+        ImageServerOption(id = "data-saver", label = "Сжатие (быстрее)")
     )
 
     override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> =
@@ -292,15 +292,15 @@ class MangaDexSource(
         val baseUrl = root.str("baseUrl").trimEnd('/')
         val chObj = root.obj("chapter") ?: return emptyList()
         val hash = chObj.str("hash")
-        val wantOriginal = preferredServerId == "data"
+        val wantDataSaver = preferredServerId == "data-saver"
         val origArr = chObj.getAsJsonArray("data")?.takeIf { it.size() > 0 }
         val saverArr = chObj.getAsJsonArray("dataSaver")?.takeIf { it.size() > 0 }
-        val (quality, dataArr) = if (wantOriginal && origArr != null) {
-            "data" to origArr
-        } else if (saverArr != null) {
+        val (quality, dataArr) = if (wantDataSaver && saverArr != null) {
             "data-saver" to saverArr
         } else if (origArr != null) {
             "data" to origArr
+        } else if (saverArr != null) {
+            "data-saver" to saverArr
         } else {
             return emptyList()
         }
