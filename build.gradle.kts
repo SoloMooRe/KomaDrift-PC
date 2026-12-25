@@ -91,9 +91,6 @@ dependencies {
 
     // Local SQLite database (offline library, categories, reading progress, downloads)
     implementation("org.xerial:sqlite-jdbc:3.47.1.0")
-
-    // Unit testing
-    testImplementation("junit:junit:4.13.2")
 }
 
 compose.desktop {
