@@ -74,7 +74,14 @@ class MangaPillSource(
 
         val description = doc.selectFirst("p.text-sm.text--secondary")?.text()?.trim()
             ?: doc.selectFirst("meta[name=description]")?.attr("content").orEmpty()
-        val genres = doc.select("a[href^=/search?genre=]").map { it.text().trim() }.filter { it.isNotBlank() }
+        val titleType = doc.select("div:has(> div:containsOwn(Type)) > div:last-child").text().trim()
+        val rawGenres = doc.select("a[href*=/search?genre=], a[href*=/genres/]")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+        val genres = buildList {
+            if (titleType.isNotBlank()) add(titleType)
+            addAll(rawGenres)
+        }.distinct()
         val status = doc.select("div:has(> div:containsOwn(Status)) > div:last-child").text().trim()
 
         val chapters = doc.select("a[href^=/chapters/]").mapNotNull { a ->
@@ -96,6 +103,7 @@ class MangaPillSource(
             manga = manga.copy(status = status),
             description = description.ifBlank { "No description available." },
             status = status,
+            titleType = titleType,
             genres = genres,
             chapters = chapters
         )

@@ -202,11 +202,14 @@ class ReMangaSource(
         val rawDesc = data.str("description")
         val description = if (rawDesc.isNotBlank()) Jsoup.parse(rawDesc).text() else "Описание отсутствует."
         val status = data.obj("status")?.str("name").orEmpty().ifBlank { manga.status }
-        val titleType = data.obj("type")?.str("name").orEmpty()
+        val titleType = data.obj("type")?.str("name").orEmpty().ifBlank { data.str("type") }
         val genres = mutableListOf<String>()
         if (titleType.isNotBlank()) genres.add(titleType)
         data.getAsJsonArray("genres")?.forEach { g ->
-            g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+            if (g.isJsonObject) g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+        }
+        data.getAsJsonArray("categories")?.forEach { c ->
+            if (c.isJsonObject) c.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
         }
         val coverObj = data.obj("cover") ?: data.obj("img")
         val coverUrl = normalizeMediaUrl(

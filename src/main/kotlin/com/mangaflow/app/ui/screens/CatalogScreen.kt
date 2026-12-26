@@ -78,6 +78,7 @@ import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaGridCard
+import com.mangaflow.app.ui.components.MiddleClickAutoScrollBox
 import com.mangaflow.app.ui.components.SourcesPickerSheet
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.Job
@@ -445,7 +446,11 @@ fun CatalogScreen(
             }
 
             else -> {
-                Box(modifier = Modifier.fillMaxSize()) {
+                MiddleClickAutoScrollBox(
+                    scrollableState = gridState,
+                    enabled = !showSourcesSheet && !showFilterSheet,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Adaptive(minSize = 152.dp),

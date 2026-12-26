@@ -189,17 +189,33 @@ class MangaBuffSource(
             normalizeUrl(raw)
         }.orEmpty().ifBlank { manga.coverUrl }
 
-        val genres = doc.select(".tags__item")
+        val middleLinks = doc.select(".manga__middle-links a")
+        val titleType = middleLinks
+            .firstOrNull { a ->
+                val href = a.attr("href")
+                val text = a.text().trim()
+                href.contains("/types/") && !text.matches(Regex("^\\d{4}$"))
+            }?.text()?.trim().orEmpty()
+
+        val status = middleLinks
+            .firstOrNull { a -> a.attr("href").contains("status_id") }
+            ?.text()?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: middleLinks
+                .map { it.text().trim() }
+                .firstOrNull { t ->
+                    val l = t.lowercase()
+                    "продолж" in l || "онгоинг" in l || "заверш" in l || "заморож" in l || "анонс" in l || "выходит" in l
+                }
+            ?: manga.status
+
+        val rawTags = doc.select(".tags .tags__item, a.tags__item, a[href*=/genres/], .manga__tags a")
             .map { it.text().trim() }
             .filter { it.isNotBlank() && !it.startsWith("+") && !it.equals("Все", ignoreCase = true) }
-            .distinct()
-            .take(15)
-
-        val status = doc.select(".manga__middle-links a")
-            .map { it.text().trim() }
-            .firstOrNull { it.isNotBlank() }
-            .orEmpty()
-            .ifBlank { manga.status }
+        val genres = buildList {
+            if (titleType.isNotBlank()) add(titleType)
+            addAll(rawTags)
+        }.distinct().take(30)
 
         val chapters = mutableListOf<ChapterItem>()
         val seenHrefs = HashSet<String>()
@@ -230,6 +246,7 @@ class MangaBuffSource(
             manga = manga.copy(coverUrl = cover, status = status),
             description = description.ifBlank { "Описание отсутствует." },
             status = status,
+            titleType = titleType,
             genres = genres,
             chapters = chapters
         )

@@ -25,6 +25,18 @@ data class SourceAuthState(
     val bearerToken: String = ""
 )
 
+data class PreferredTitleSource(
+    val sourceId: String = "",
+    val sourceName: String = "",
+    val mangaId: String = "",
+    val title: String = "",
+    val altTitle: String = "",
+    val coverUrl: String = "",
+    val languageCode: String = "ru",
+    val contentTypeKey: String = "manga",
+    val extraRef: String = ""
+)
+
 private data class PersistedPrefs(
     val enabledSources: Set<String>? = null,
     val language: String = MangaLanguage.ALL.code,
@@ -50,6 +62,7 @@ private data class PersistedPrefs(
     val lastCacheCleanupAt: Long = 0L,
     val libraryViewMode: String = LibraryViewMode.LIST.key,
     val authStates: Map<String, SourceAuthState> = emptyMap(),
+    val preferredTitleSources: Map<String, PreferredTitleSource> = emptyMap(),
     val windowWidth: Int = 1280,
     val windowHeight: Int = 820,
     val windowMaximized: Boolean = false
@@ -65,7 +78,6 @@ class AppPreferences(
         "mangalib",
         "remanga",
         "senkuro",
-        "comx",
         "webofcomics",
         "mangabuff",
         "readmanga",
@@ -86,7 +98,7 @@ class AppPreferences(
     )
 
     private val allKnownSourceIds = listOf(
-        "mangalib", "hentailib", "slashlib", "remanga", "senkuro", "comx", "webofcomics", "mangabuff",
+        "mangalib", "hentailib", "slashlib", "remanga", "senkuro", "webofcomics", "mangabuff",
         "readmanga", "seimanga", "selfmanga", "mintmanga",
         "mangadex", "weebcentral", "mangapill",
         "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
@@ -105,9 +117,11 @@ class AppPreferences(
             return defaults
         }
         var changed = false
+        if (stored.remove("comx")) {
+            changed = true
+        }
         if (!current.v4SenkuroComxMigrated) {
             stored.add("senkuro")
-            stored.add("comx")
             changed = true
         }
         if (!current.v5WebOfComicsMigrated) {
@@ -375,4 +389,33 @@ class AppPreferences(
 
     fun getBearerToken(sourceId: String): String =
         _authStates.value[sourceId]?.bearerToken.orEmpty()
+
+    fun getPreferredTitleSource(keys: Collection<String>): PreferredTitleSource? {
+        val map = current.preferredTitleSources
+        if (map.isEmpty()) return null
+        for (k in keys) {
+            if (k.isNotBlank()) {
+                map[k]?.takeIf { it.sourceId.isNotBlank() && it.mangaId.isNotBlank() }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    fun setPreferredTitleSource(keys: Collection<String>, preferred: PreferredTitleSource) {
+        val cleanKeys = keys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanKeys.isEmpty() || preferred.sourceId.isBlank() || preferred.mangaId.isBlank()) return
+        update { prefs ->
+            val next = LinkedHashMap(prefs.preferredTitleSources)
+            cleanKeys.forEach { k ->
+                next.remove(k)
+                next[k] = preferred
+            }
+            // Keep preferences compact if user browses thousands of titles
+            while (next.size > 1000) {
+                val firstKey = next.keys.firstOrNull() ?: break
+                next.remove(firstKey)
+            }
+            prefs.copy(preferredTitleSources = next)
+        }
+    }
 }

@@ -108,9 +108,6 @@ class NetworkModule(
                     builder.header("Authorization", "Bearer $token")
                 }
             }
-            host.contains("com-x.life") -> {
-                if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")
-            }
             host.contains("webofcomics.com") || host.contains("webofcomics.top") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://webofcomics.top/")
             }

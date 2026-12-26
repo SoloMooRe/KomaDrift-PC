@@ -370,9 +370,29 @@ class GroupLeSource(
         val description = doc.selectFirst(".manga-description, [itemprop=description], .subject-description")
             ?.text()?.trim().orEmpty()
         val author = doc.select(".elem_author a, .elem_screenwriter a").eachText().joinToString(", ")
-        val categories = doc.select(".elem_category a").eachText()
-        val titleType = categories.firstOrNull().orEmpty()
-        val genres = (categories + doc.select(".elem_genre a, .elem_tag a").eachText()).distinct().take(14)
+        val metaRoot = doc.selectFirst(".subject-meta, .leftContent, .expandable-content") ?: doc
+        val categories = metaRoot.select(".elem_category a, a.element-link[href*=/list/category/]").eachText()
+        val formats = metaRoot.select(".elem_format a, a.element-link[href*=/list/format/]").eachText()
+        val titleType = categories.firstOrNull().orEmpty().ifBlank { formats.firstOrNull().orEmpty() }
+        val genres = (
+            categories +
+                formats +
+                metaRoot.select(".elem_genre a, .elem_tag a, a.element-link[href*=/list/genre/], a.element-link[href*=/list/tag/]").eachText()
+            )
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(30)
+        val status = metaRoot.select(".subject-meta p, p.elementList, .badge")
+            .map { it.text().trim() }
+            .firstOrNull { t ->
+                val l = t.lowercase()
+                l.startsWith("перевод:") || l.startsWith("выпуск:") || l.startsWith("статус:") ||
+                    l == "продолжается" || l == "завершен" || l == "завершён" || l == "онгоинг" || l == "заморожен"
+            }
+            ?.substringAfter(":")?.trim()
+            ?.ifBlank { null }
+            ?: manga.status
         val cover = doc.selectFirst(".picture-fotorama img, .subject-cover img, meta[property=og:image]")
             ?.let { it.attr("data-full").ifBlank { it.attr("src") }.ifBlank { it.attr("content") } }
             .orEmpty().ifBlank { manga.coverUrl }
@@ -407,9 +427,10 @@ class GroupLeSource(
         }
 
         return MangaDetails(
-            manga = manga.copy(coverUrl = cover, contentType = info.contentType, extraRef = resolvedUrl),
+            manga = manga.copy(coverUrl = cover, status = status, contentType = info.contentType, extraRef = resolvedUrl),
             description = description.ifBlank { "Описание отсутствует." },
             author = author,
+            status = status,
             titleType = titleType,
             genres = genres,
             chapters = chapters

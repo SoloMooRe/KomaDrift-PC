@@ -378,11 +378,6 @@ class DesktopBrowserAuth(
                     val hasRemember = cookieMap.keys.any { it.startsWith("remember_web_") }
                     hasRemember && !lowerUrl.contains("/login")
                 }
-                "comx" -> {
-                    val uid = cookieMap["dle_user_id"].orEmpty()
-                    (uid.isNotBlank() && uid != "0" && uid != "deleted") ||
-                        (!lowerUrl.contains("/_c?") && siteCookies.isNotEmpty() && lowerUrl.contains("com-x.life"))
-                }
                 "webofcomics" -> {
                     val hasAntibot = cookieMap.keys.any { it.contains("antibot") || it.contains("dle_") || it.contains("phpsessid") }
                     hasAntibot && (lowerUrl.contains("webofcomics.com") || lowerUrl.contains("webofcomics.top"))

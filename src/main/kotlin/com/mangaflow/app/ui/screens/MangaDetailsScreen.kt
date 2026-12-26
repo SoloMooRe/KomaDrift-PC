@@ -91,6 +91,7 @@ import com.mangaflow.app.ui.components.CategoryPickerSheet
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaCoverImage
+import com.mangaflow.app.ui.components.MiddleClickAutoScrollBox
 import com.mangaflow.app.ui.components.SmallBadge
 import com.mangaflow.app.ui.theme.AmberWarn
 import com.mangaflow.app.ui.theme.MintSuccess
@@ -312,13 +313,18 @@ fun MangaDetailsScreen(
                     ?: libraryStatusIndex.findMatchingEntity(d.manga)
                 val inLib = effectiveLibEntity?.inLibrary == true
 
-                Box(
+                MiddleClickAutoScrollBox(
+                    scrollableState = listState,
+                    enabled = !showCategorySheet && !showTranslatorSheet && !showDownloadSheet && !showSourceSwitcher,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
-                    contentAlignment = Alignment.TopCenter
+                        .padding(innerPadding)
                 ) {
-                    LazyColumn(
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(bottom = 96.dp, start = 16.dp, end = 22.dp, top = 12.dp),
                         modifier = Modifier
@@ -578,9 +584,9 @@ fun MangaDetailsScreen(
                                 )
                                 if (d.genres.isNotEmpty()) {
                                     Spacer(Modifier.height(10.dp))
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         d.genres.forEach { genre ->
                                             CompactChip(label = genre, selected = false, onClick = {})
@@ -819,6 +825,7 @@ fun MangaDetailsScreen(
                             .fillMaxHeight()
                             .padding(end = 4.dp, top = 6.dp, bottom = 6.dp)
                     )
+                    }
                 }
             }
         }
@@ -843,6 +850,7 @@ fun MangaDetailsScreen(
             },
             onSelectSource = { chosen ->
                 showSourceSwitcher = false
+                repository.rememberPreferredSourceForTitle(currentItem, chosen)
                 if (chosen.uniqueKey != activeMangaKey) {
                     repository.cacheManga(chosen)
                     activeMangaKey = chosen.uniqueKey

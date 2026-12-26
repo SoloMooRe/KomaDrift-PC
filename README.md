@@ -35,7 +35,6 @@
 | **SlashLib** | RU | Подсайт MangaLib |
 | **ReManga** | RU | Вход по паролю / Cookies / токен |
 | **Senkuro** | RU | Официальный GraphQL API (`senkuro.me`) |
-| **Com-X** | RU | Комиксы, манга и манхва (`com-x.life`, при проверке браузера — вход через окно браузера) |
 | **WebOfComics** | RU | Каталог манги, манхвы и комиксов (`webofcomics.com` / `webofcomics.top`) |
 | **MangaBuff** | RU | Каталог, поиск, вход |
 | **ReadManga** | RU | Сеть ReadManga.club / GroupLe |

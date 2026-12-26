@@ -273,7 +273,7 @@ class MangaDexSource(
             author = author,
             status = status,
             titleType = titleType,
-            genres = genres.distinct().take(12),
+            genres = genres.distinct().take(25),
             chapters = chapters
         )
     }

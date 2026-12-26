@@ -214,12 +214,19 @@ class WebOfComicsSource(
         val description = doc.selectFirst(".m-desc, .full-text, [itemprop=description]")?.text()?.trim().orEmpty()
             .ifBlank { "Описание отсутствует." }
 
-        val formats = doc.select(".mi-item a[href*=/xfsearch/format], .fullmobhead a[href*=/xfsearch/format]").eachText()
+        val infoScope = doc.selectFirst(".fullmobhead, .m-info, .fmain, article") ?: doc
+        val formats = infoScope.select("a[href*=/xfsearch/format], a[href*=/xfsearch/comicsormanga]").eachText()
         val titleType = formats.firstOrNull().orEmpty()
-        val genres = (formats + doc.select(".mi-item a[href*=/xfsearch/genre], .fullmobhead a[href*=/xfsearch/genre]").eachText())
+        val genreTags = infoScope.select(
+            "a[href*=/xfsearch/genre], a[href*=/xfsearch/genremanga], a[href*=/xfsearch/tags], a[href*=/xfsearch/tag], a[href*=/xfsearch/theme]"
+        ).eachText()
+        val genres = (formats + genreTags)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
             .distinct()
+            .take(30)
 
-        val status = doc.selectFirst(".mi-item a[href*=/xfsearch/translatestatus], .mi-item a[href*=/xfsearch/status]")
+        val status = infoScope.selectFirst("a[href*=/xfsearch/translatestatus], a[href*=/xfsearch/status]")
             ?.text()?.trim().orEmpty()
 
         val chapterRegex = Regex("""^(\d+)\.\s*гл\.\s*((\d+(?:\.\d+)?).*)$""")

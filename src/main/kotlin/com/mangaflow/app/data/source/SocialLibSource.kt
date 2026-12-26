@@ -199,7 +199,7 @@ class SocialLibSource(
 
     override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
         val slugUrl = manga.extraRef.ifBlank { manga.id }
-        val detailsUrl = "$apiBase/manga/$slugUrl?fields[]=summary&fields[]=genres&fields[]=authors&fields[]=status_id&fields[]=type"
+        val detailsUrl = "$apiBase/manga/$slugUrl?fields[]=summary&fields[]=genres&fields[]=tags&fields[]=format&fields[]=authors&fields[]=status_id&fields[]=type"
         var description = ""
         var author = ""
         var status = manga.status
@@ -216,8 +216,14 @@ class SocialLibSource(
                     titleType = it
                     genres.add(it)
                 }
+                data.getAsJsonArray("format")?.forEach { f ->
+                    if (f.isJsonObject) f.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+                }
                 data.getAsJsonArray("genres")?.forEach { g ->
-                    g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+                    if (g.isJsonObject) g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+                }
+                data.getAsJsonArray("tags")?.forEach { t ->
+                    if (t.isJsonObject) t.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
                 }
                 val authorsArr = data.getAsJsonArray("authors")
                 if (authorsArr != null && authorsArr.size() > 0) {

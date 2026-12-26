@@ -19,7 +19,6 @@ import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -91,6 +90,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -142,6 +142,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil3.BitmapImage
 import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.network.NetworkHeaders
@@ -159,7 +160,10 @@ import com.mangaflow.app.data.model.ReaderMode
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.SmallBadge
+import com.mangaflow.app.ui.components.computeAutoScrollVelocity
 import com.mangaflow.app.ui.theme.MintSuccess
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.jetbrains.skia.CubicResampler
 import org.jetbrains.skia.FilterMipmap
@@ -170,21 +174,49 @@ import org.jetbrains.skia.Rect as SkiaRect
 import org.jetbrains.skia.SamplingMode
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sign
 
 /**
- * Browser-style middle-click autoscroll velocity curve (px/sec) from vertical cursor distance.
- * Dead zone within +/-16 px pauses scrolling cleanly.
+ * Chapter-scoped LRU cache for GPU-backed SkiaImage instances so scrolling up/down
+ * across page boundaries never drops frames from synchronous texture upload & mipmap rebuilds.
  */
-internal fun computeAutoScrollVelocity(deltaY: Float): Float {
-    val dist = abs(deltaY)
-    val deadZone = 16f
-    if (dist < deadZone) return 0f
-    val effective = dist - deadZone
-    val speed = (effective * 2.2f + effective * effective * 0.022f).coerceAtMost(2600f)
-    return sign(deltaY) * speed
+private class ChapterSkiaImageCache(private val maxEntries: Int = 16) {
+    private val map = LinkedHashMap<BitmapImage, SkiaImage>(maxEntries + 2, 0.75f, true)
+
+    @Synchronized
+    fun getOrCreate(coilImage: BitmapImage): SkiaImage {
+        val existing = map[coilImage]
+        if (existing != null && !existing.isClosed) {
+            return existing
+        }
+        val created = SkiaImage.makeFromBitmap(coilImage.bitmap)
+        map[coilImage] = created
+        if (map.size > maxEntries) {
+            val iter = map.entries.iterator()
+            if (iter.hasNext()) {
+                val eldest = iter.next()
+                iter.remove()
+                try {
+                    eldest.value.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return created
+    }
+
+    @Synchronized
+    fun clear() {
+        map.values.forEach { img ->
+            try {
+                if (!img.isClosed) img.close()
+            } catch (_: Throwable) {
+            }
+        }
+        map.clear()
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
@@ -488,10 +520,49 @@ fun ReaderScreen(
         }
     }
 
+    // Smooth vertical scroll accumulator (used when scroll smoothing is enabled; bypassed when disabled)
+    val pendingSmoothDelta = remember { floatArrayOf(0f) }
+
+    // Frame-synced smooth scroll loop (eliminates overlapping animateScrollBy jitter & frame skips)
+    LaunchedEffect(activeListState, readerDisableSmoothing) {
+        val ls = activeListState
+        if (ls == null || readerDisableSmoothing) {
+            pendingSmoothDelta[0] = 0f
+            return@LaunchedEffect
+        }
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val rem = pendingSmoothDelta[0]
+                if (abs(rem) > 0.35f) {
+                    if (lastNanos != 0L) {
+                        val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                        val factor = 1f - exp(-18f * dtSec)
+                        val step = rem * factor
+                        val consumed = ls.dispatchRawDelta(step)
+                        if (abs(consumed) < 0.05f) {
+                            pendingSmoothDelta[0] = 0f
+                        } else {
+                            pendingSmoothDelta[0] = rem - step
+                        }
+                    }
+                    lastNanos = frameNanos
+                } else {
+                    if (rem != 0f) {
+                        ls.dispatchRawDelta(rem)
+                        pendingSmoothDelta[0] = 0f
+                    }
+                    lastNanos = 0L
+                }
+            }
+        }
+    }
+
     // Frame-synced smooth browser-like autoscroll loop (60–144 FPS via dispatchRawDelta)
     LaunchedEffect(autoScrollActive, activeListState) {
         val ls = activeListState
         if (!autoScrollActive || ls == null) return@LaunchedEffect
+        pendingSmoothDelta[0] = 0f
         var lastNanos = 0L
         while (autoScrollActive) {
             withFrameNanos { frameNanos ->
@@ -524,10 +595,19 @@ fun ReaderScreen(
         }
     }
 
-    fun scrollVerticalByFraction(fraction: Float) {
+    fun scrollVerticalByPixels(px: Float) {
         val ls = activeListState ?: return
+        if (readerDisableSmoothing) {
+            pendingSmoothDelta[0] = 0f
+            ls.dispatchRawDelta(px)
+        } else {
+            pendingSmoothDelta[0] = (pendingSmoothDelta[0] + px).coerceIn(-3600f, 3600f)
+        }
+    }
+
+    fun scrollVerticalByFraction(fraction: Float) {
         val px = (viewportHeightPx * fraction).coerceIn(-1200f, 1200f)
-        scope.launch { ls.animateScrollBy(px) }
+        scrollVerticalByPixels(px)
     }
 
     fun navigatePagedDelta(delta: Int) {
@@ -721,6 +801,12 @@ fun ReaderScreen(
                             setZoom(readerImageZoom + step)
                         }
                     }
+                } else if (isVerticalMode && deltaY != 0f && !pointerEvent.keyboardModifiers.isShiftPressed &&
+                    !showChaptersSheet && !showSettingsSheet && !isLoading && errorMsg == null
+                ) {
+                    pointerEvent.changes.forEach { it.consume() }
+                    val stepPx = if (readerDisableSmoothing) 135f else 150f
+                    scrollVerticalByPixels(deltaY * stepPx)
                 } else if (!isVerticalMode) {
                     val hasPanRoom = pagedPanBounds.y > 1f || pagedPanBounds.x > 1f
                     if (hasPanRoom && (deltaY != 0f || deltaX != 0f)) {
@@ -858,6 +944,27 @@ fun ReaderScreen(
             content is ChapterContent.Pages -> {
                 val pages = (content as ChapterContent.Pages).pages
                 val loadedChapter = currentChapter
+                val skiaCache = remember(currentChapterId, contentLoadVersion) { ChapterSkiaImageCache(maxEntries = 16) }
+                val pageAspectRatios = remember(currentChapterId, contentLoadVersion) { mutableStateMapOf<Int, Float>() }
+
+                DisposableEffect(skiaCache) {
+                    onDispose { skiaCache.clear() }
+                }
+
+                // Proactively pre-decode adjacent pages [-1..+3] into Coil memory cache so scrolling up/down never drops frames
+                LaunchedEffect(currentPageIndex, pages, loadedChapter?.uniqueKey, selectedServerId) {
+                    if (pages.isEmpty()) return@LaunchedEffect
+                    val chapterKey = loadedChapter?.uniqueKey.orEmpty()
+                    val loader = SingletonImageLoader.get(PlatformContext.INSTANCE)
+                    val startIdx = (currentPageIndex - 1).coerceAtLeast(0)
+                    val endIdx = (currentPageIndex + 3).coerceAtMost(pages.lastIndex)
+                    for (i in startIdx..endIdx) {
+                        val p = pages[i]
+                        val req = buildReaderPageRequest(p, chapterKey, selectedServerId, repository.frameCache)
+                        loader.enqueue(req)
+                    }
+                }
+
                 key(currentChapterId, contentLoadVersion, effectiveReaderMode) {
                     if (isVerticalMode) {
                         val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageForContent)
@@ -867,9 +974,10 @@ fun ReaderScreen(
                         }
                         LaunchedEffect(listState, loadedChapter, pages) {
                             if (loadedChapter != null && pages.isNotEmpty()) {
-                                snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
+                                snapshotFlow { listState.firstVisibleItemIndex }.collectLatest { idx ->
                                     val clamped = idx.coerceIn(0, pages.lastIndex)
                                     currentPageIndex = clamped
+                                    delay(120L)
                                     repository.saveReadingProgress(mangaKey, loadedChapter, clamped, pages.size)
                                 }
                             }
@@ -939,7 +1047,13 @@ fun ReaderScreen(
                                                 chapterKey = loadedChapter?.uniqueKey.orEmpty(),
                                                 serverId = selectedServerId,
                                                 frameCache = repository.frameCache,
-                                                disableSmoothing = readerDisableSmoothing,
+                                                skiaCache = skiaCache,
+                                                knownAspectRatio = pageAspectRatios[page.index],
+                                                onAspectRatioKnown = { ratio ->
+                                                    if (pageAspectRatios[page.index] != ratio) {
+                                                        pageAspectRatios[page.index] = ratio
+                                                    }
+                                                },
                                                 modifier = Modifier.width(scaledWidth)
                                             )
                                         }
@@ -993,10 +1107,10 @@ fun ReaderScreen(
                                 chapterKey = loadedChapter?.uniqueKey.orEmpty(),
                                 serverId = selectedServerId,
                                 frameCache = repository.frameCache,
+                                skiaCache = skiaCache,
                                 isActivePage = isActivePage,
                                 zoom = readerImageZoom,
                                 offset = if (isActivePage) pagedOffset else Offset.Zero,
-                                disableSmoothing = readerDisableSmoothing,
                                 onPanBoundsChanged = { bounds ->
                                     if (isActivePage) {
                                         pagedPanBounds = bounds
@@ -1490,16 +1604,16 @@ fun ReaderScreen(
                             )
                         }
 
-                        // Disable image smoothing (sharp nearest-neighbor scaling)
+                        // Disable scroll smoothing (instant wheel/keyboard scrolling without easing animation)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Отключить сглаживание", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Отключить сглаживание пролистывания", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "Чёткое масштабирование пиксель-в-пиксель без размытия",
+                                    text = "Мгновенная прокрутка колёсиком и клавишами без плавной анимации",
                                     fontSize = 11.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2019,20 +2133,18 @@ private fun ChapterEndFooter(
     }
 }
 
-private fun chooseReaderSamplingMode(effectiveScale: Float, disableSmoothing: Boolean): SamplingMode = when {
-    disableSmoothing -> FilterMipmap(FilterMode.NEAREST, MipmapMode.NONE)
+private fun chooseReaderSamplingMode(effectiveScale: Float): SamplingMode = when {
     effectiveScale < 0.99f -> FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR)
     effectiveScale <= 1.01f -> FilterMipmap(FilterMode.LINEAR, MipmapMode.NONE)
     else -> CubicResampler(0f, 0.5f)
 }
 
-@Composable
-private fun rememberReaderPageRequest(
+private fun buildReaderPageRequest(
     page: PageItem,
     chapterKey: String,
     serverId: String?,
     frameCache: ReaderFrameCacheManager
-): ImageRequest = remember(page, chapterKey, serverId) {
+): ImageRequest {
     val cachedFile = if (page.localPath.isNullOrBlank() && chapterKey.isNotBlank()) {
         frameCache.getExistingCachedFile(chapterKey, page.index, serverId)
     } else {
@@ -2054,21 +2166,17 @@ private fun rememberReaderPageRequest(
                 .build()
         )
     }
-    builder.build()
+    return builder.build()
 }
 
 @Composable
-private fun rememberManagedSkiaImage(coilImage: BitmapImage): SkiaImage {
-    val skiaImage = remember(coilImage) { SkiaImage.makeFromBitmap(coilImage.bitmap) }
-    DisposableEffect(skiaImage) {
-        onDispose {
-            try {
-                skiaImage.close()
-            } catch (_: Throwable) {
-            }
-        }
-    }
-    return skiaImage
+private fun rememberReaderPageRequest(
+    page: PageItem,
+    chapterKey: String,
+    serverId: String?,
+    frameCache: ReaderFrameCacheManager
+): ImageRequest = remember(page, chapterKey, serverId) {
+    buildReaderPageRequest(page, chapterKey, serverId, frameCache)
 }
 
 @Composable
@@ -2077,10 +2185,10 @@ private fun DesktopZoomablePage(
     chapterKey: String,
     serverId: String?,
     frameCache: ReaderFrameCacheManager,
+    skiaCache: ChapterSkiaImageCache,
     isActivePage: Boolean,
     zoom: Float,
     offset: Offset,
-    disableSmoothing: Boolean,
     onPanBoundsChanged: (Offset) -> Unit,
     onOffsetChange: (Offset) -> Unit,
     onLeftZoneClick: () -> Unit,
@@ -2090,7 +2198,7 @@ private fun DesktopZoomablePage(
     val request = rememberReaderPageRequest(page, chapterKey, serverId, frameCache)
     val painter = rememberAsyncImagePainter(
         model = request,
-        filterQuality = if (disableSmoothing) FilterQuality.None else FilterQuality.Medium
+        filterQuality = FilterQuality.Medium
     )
     val state by painter.state.collectAsState()
 
@@ -2176,8 +2284,9 @@ private fun DesktopZoomablePage(
             is AsyncImagePainter.State.Success -> {
                 val bmpImg = s.result.image as? BitmapImage
                 if (bmpImg != null) {
-                    val skiaImage = rememberManagedSkiaImage(bmpImg)
+                    val skiaImage = remember(bmpImg, skiaCache) { skiaCache.getOrCreate(bmpImg) }
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        if (skiaImage.isClosed) return@Canvas
                         val imgW = skiaImage.width.toFloat().coerceAtLeast(1f)
                         val imgH = skiaImage.height.toFloat().coerceAtLeast(1f)
                         val scaleFit = min(size.width / imgW, size.height / imgH)
@@ -2194,7 +2303,7 @@ private fun DesktopZoomablePage(
                         val bottom = (cy + targetH / 2f).roundToInt().toFloat()
 
                         val effectiveScale = (right - left) / imgW
-                        val sampling = chooseReaderSamplingMode(effectiveScale, disableSmoothing)
+                        val sampling = chooseReaderSamplingMode(effectiveScale)
                         clipRect {
                             drawIntoCanvas { canvas ->
                                 canvas.nativeCanvas.drawImageRect(
@@ -2234,20 +2343,27 @@ private fun ReaderPageImage(
     chapterKey: String,
     serverId: String?,
     frameCache: ReaderFrameCacheManager,
-    disableSmoothing: Boolean = false,
+    skiaCache: ChapterSkiaImageCache,
+    knownAspectRatio: Float? = null,
+    onAspectRatioKnown: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val request = rememberReaderPageRequest(page, chapterKey, serverId, frameCache)
     val painter = rememberAsyncImagePainter(
         model = request,
-        filterQuality = if (disableSmoothing) FilterQuality.None else FilterQuality.Medium
+        filterQuality = FilterQuality.Medium
     )
     val state by painter.state.collectAsState()
 
     when (val s = state) {
         is AsyncImagePainter.State.Loading, is AsyncImagePainter.State.Empty -> {
+            val placeholderModifier = if (knownAspectRatio != null) {
+                modifier.aspectRatio(knownAspectRatio)
+            } else {
+                modifier.aspectRatio(0.70f)
+            }
             Box(
-                modifier = modifier.height(340.dp),
+                modifier = placeholderModifier,
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(28.dp))
@@ -2271,15 +2387,17 @@ private fun ReaderPageImage(
         is AsyncImagePainter.State.Success -> {
             val bmpImg = s.result.image as? BitmapImage
             if (bmpImg != null) {
-                val skiaImage = rememberManagedSkiaImage(bmpImg)
+                val skiaImage = remember(bmpImg, skiaCache) { skiaCache.getOrCreate(bmpImg) }
                 val ratio = (skiaImage.width.toFloat() / skiaImage.height.toFloat().coerceAtLeast(1f)).coerceIn(0.05f, 10f)
+                LaunchedEffect(ratio) { onAspectRatioKnown(ratio) }
                 Canvas(modifier = modifier.aspectRatio(ratio)) {
+                    if (skiaImage.isClosed) return@Canvas
                     val imgW = skiaImage.width.toFloat().coerceAtLeast(1f)
                     val imgH = skiaImage.height.toFloat().coerceAtLeast(1f)
                     val dstW = size.width.roundToInt().toFloat().coerceAtLeast(1f)
                     val dstH = size.height.roundToInt().toFloat().coerceAtLeast(1f)
                     val effectiveScale = dstW / imgW
-                    val sampling = chooseReaderSamplingMode(effectiveScale, disableSmoothing)
+                    val sampling = chooseReaderSamplingMode(effectiveScale)
                     drawIntoCanvas { canvas ->
                         canvas.nativeCanvas.drawImageRect(
                             image = skiaImage,

@@ -11,6 +11,7 @@ import com.mangaflow.app.data.local.LibraryDao
 import com.mangaflow.app.data.local.LibraryImportSummary
 import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.local.MangaLibImporter
+import com.mangaflow.app.data.local.PreferredTitleSource
 import com.mangaflow.app.data.local.ProgressDao
 import okhttp3.OkHttpClient
 import com.mangaflow.app.data.model.CatalogFilter
@@ -311,10 +312,39 @@ class MangaRepository(
         combined
     }
 
+    fun rememberPreferredSourceForTitle(anchorManga: MangaItem, chosen: MangaItem) {
+        cacheManga(chosen)
+        val keys = buildSet {
+            add(anchorManga.uniqueKey)
+            add(chosen.uniqueKey)
+            addAll(TitleGrouping.extractKeys(anchorManga))
+            addAll(TitleGrouping.extractKeys(chosen))
+            getKnownAlternativeSources(anchorManga.uniqueKey).forEach { alt ->
+                add(alt.uniqueKey)
+                addAll(TitleGrouping.extractKeys(alt))
+            }
+        }
+        preferences.setPreferredTitleSource(
+            keys = keys,
+            preferred = PreferredTitleSource(
+                sourceId = chosen.sourceId,
+                sourceName = chosen.sourceName,
+                mangaId = chosen.id,
+                title = chosen.title,
+                altTitle = chosen.altTitle,
+                coverUrl = chosen.coverUrl,
+                languageCode = chosen.language.code,
+                contentTypeKey = chosen.contentType.key,
+                extraRef = chosen.extraRef
+            )
+        )
+    }
+
     /**
-     * Loads manga details for [uniqueKey]. If [autoFallback] is true and the current source
-     * fails or has 0 chapters, automatically checks other grouped / discovered sources and
-     * switches to the first source that actually has chapters available.
+     * Loads manga details for [uniqueKey].
+     * - When [autoFallback] is true, honors the user's last remembered site choice for this title first.
+     * - If the target source fails or has 0 chapters, automatically checks other grouped / discovered
+     *   sources and switches to the first source that actually has chapters available.
      */
     suspend fun getMangaDetailsWithAutoFallback(
         uniqueKey: String,
@@ -324,6 +354,57 @@ class MangaRepository(
         val dbEntity = libraryDao.getManga(uniqueKey)
         val baseManga = mangaMemoryCache[uniqueKey] ?: dbEntity?.toMangaItem()
         val offlineOnly = preferences.offlineOnlyMode.value
+
+        val initialAlts = getKnownAlternativeSources(uniqueKey).let { list ->
+            if (baseManga != null && list.none { it.sourceId == baseManga.sourceId }) {
+                listOf(baseManga) + list
+            } else {
+                list
+            }
+        }
+
+        // Check if the user previously chose a specific site for this title
+        if (autoFallback && !offlineOnly && baseManga != null) {
+            val lookupKeys = buildSet {
+                add(uniqueKey)
+                addAll(TitleGrouping.extractKeys(baseManga))
+                initialAlts.forEach { alt ->
+                    add(alt.uniqueKey)
+                    addAll(TitleGrouping.extractKeys(alt))
+                }
+            }
+            val preferred = preferences.getPreferredTitleSource(lookupKeys)
+            if (preferred != null && preferred.sourceId != baseManga.sourceId && sourceRegistry.getById(preferred.sourceId) != null) {
+                val prefItem = initialAlts.firstOrNull { it.sourceId == preferred.sourceId }
+                    ?: MangaItem(
+                        sourceId = preferred.sourceId,
+                        sourceName = preferred.sourceName.ifBlank {
+                            sourceRegistry.getById(preferred.sourceId)?.info?.name ?: preferred.sourceId
+                        },
+                        id = preferred.mangaId,
+                        title = preferred.title.ifBlank { baseManga.title },
+                        altTitle = preferred.altTitle.ifBlank { baseManga.altTitle },
+                        coverUrl = preferred.coverUrl.ifBlank { baseManga.coverUrl },
+                        language = MangaLanguage.entries.firstOrNull { it.code == preferred.languageCode } ?: baseManga.language,
+                        contentType = ContentType.fromKey(preferred.contentTypeKey),
+                        extraRef = preferred.extraRef
+                    )
+                val mergedAlts = (listOf(prefItem) + initialAlts).distinctBy { it.sourceId }
+                registerGroupedAlternatives(mergedAlts)
+                try {
+                    val prefDetails = getMangaDetails(prefItem.uniqueKey, language)
+                    if (prefDetails.chapters.isNotEmpty()) {
+                        return ResolvedMangaDetails(
+                            details = prefDetails,
+                            activeMangaKey = prefItem.uniqueKey,
+                            alternatives = mergedAlts,
+                            switchedFromSource = null
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         var primaryDetails: MangaDetails? = null
         var primaryError: Exception? = null

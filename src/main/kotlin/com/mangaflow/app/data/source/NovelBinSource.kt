@@ -72,7 +72,11 @@ class NovelBinSource(
         val description = doc.selectFirst(".desc-text")?.text()?.trim().orEmpty()
         val author = doc.select("ul.info-meta li:contains(Author) a").eachText().joinToString(", ")
         val status = doc.select("ul.info-meta li:contains(Status) a").text().trim()
-        val genres = doc.select("ul.info-meta li:contains(Genre) a").eachText()
+        val genres = doc.select("ul.info-meta li:contains(Genre) a, ul.info-meta li:contains(Tag) a, .tag-container a")
+            .eachText()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         val cover = doc.selectFirst(".book img")?.let { it.attr("data-src").ifBlank { it.attr("src") } }
             .orEmpty().ifBlank { manga.coverUrl }
 

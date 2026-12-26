@@ -81,6 +81,7 @@ class WeebCentralSource(
         var description = ""
         var author = ""
         var status = ""
+        var titleType = ""
         val genres = mutableListOf<String>()
 
         try {
@@ -90,7 +91,9 @@ class WeebCentralSource(
                 ?: doc.select("li:contains(Description) p").text().trim()
             author = doc.select("li:contains(Author) a").eachText().joinToString(", ")
             status = doc.select("li:contains(Status) a").text().trim()
-            doc.select("li:contains(Tags) a").forEach { a ->
+            titleType = doc.select("li:contains(Type) a, a[href*=included_type=]").firstOrNull()?.text()?.trim().orEmpty()
+            if (titleType.isNotBlank()) genres.add(titleType)
+            doc.select("a[href*=included_tag=], li:contains(Tags) a").forEach { a ->
                 val t = a.text().trim()
                 if (t.isNotBlank()) genres.add(t)
             }
@@ -123,7 +126,8 @@ class WeebCentralSource(
             description = description.ifBlank { "No description available." },
             author = author,
             status = status,
-            genres = genres,
+            titleType = titleType,
+            genres = genres.distinct(),
             chapters = chapters
         )
     }

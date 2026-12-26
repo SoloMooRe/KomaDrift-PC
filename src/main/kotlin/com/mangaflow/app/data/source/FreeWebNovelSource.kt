@@ -90,7 +90,12 @@ class FreeWebNovelSource(
         val description = doc.select(".m-desc .txt .inner p, .m-desc .txt p")
             .eachText().joinToString("\n\n").trim()
         val author = doc.select(".m-imgtxt a[href*=/author/]").eachText().joinToString(", ")
-        val genres = doc.select(".m-imgtxt a[href*=/genre/]").eachText().distinct()
+        val genres = doc.select(".m-imgtxt a[href*=/genre/], .m-imgtxt a[href*=/tag/], .m-desc a[href*=/tag/]")
+            .eachText()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val status = doc.select(".m-imgtxt .item:contains(Status) a, .m-imgtxt span.s1").firstOrNull()?.text()?.trim().orEmpty()
         val cover = doc.selectFirst(".m-imgtxt .pic img")?.absUrl("src").orEmpty().ifBlank { manga.coverUrl }
 
         val seen = HashSet<String>()
@@ -114,9 +119,10 @@ class FreeWebNovelSource(
         }
 
         return MangaDetails(
-            manga = manga.copy(coverUrl = cover, contentType = ContentType.RANOBE),
+            manga = manga.copy(coverUrl = cover, status = status, contentType = ContentType.RANOBE),
             description = description.ifBlank { "No description available." },
             author = author,
+            status = status,
             genres = genres,
             chapters = chapters.reversed()
         )
